@@ -63,6 +63,91 @@ body.ft-code-block .markdown-rendered pre code {
 	font-style: var(--ft-code-block-style);
 }
 
+/* ---------- Override theme fonts ----------
+   ft-force (the setting) repeats the rules above with !important, on the elements themes style
+   directly. Each rule also needs its slot's class, so slots left on Obsidian stay with the theme.
+   Later rules win ties, so headings, emphasis and code come after Text. */
+body.ft-force.ft-interface,
+body.ft-force.ft-interface :is(.app-container, .workspace, button:not(.ft-weight), input, select, textarea, .dropdown,
+	.menu, .suggestion-container, .prompt, .modal, .popover, .tooltip, .notice, .status-bar, .workspace-tab-header,
+	.view-header-title, .nav-file-title, .nav-folder-title, .tree-item-self, .tree-item-flair) {
+	font-family: var(--ft-interface-family) !important;
+}
+
+/* The editor's lines inherit from these; code lines keep their own font. Weight and style only on the
+   note itself, so table headers stay bold. */
+body.ft-force.ft-text :is(.markdown-source-view, .markdown-source-view .cm-scroller, .markdown-source-view .cm-content,
+	.markdown-rendered, .markdown-rendered :is(p, li, ul, ol, blockquote, table, tr, td, th, dt, dd, .callout, a):not(:is(h1, h2, h3, h4, h5, h6, em, i, strong, b) *)) {
+	font-family: var(--ft-text-family) !important;
+}
+body.ft-force.ft-text :is(.markdown-source-view, .markdown-rendered) {
+	font-weight: var(--ft-text-weight) !important;
+	font-style: var(--ft-text-style) !important;
+}
+
+body.ft-force.ft-h1 :is(.markdown-rendered h1, .markdown-source-view :is(.HyperMD-header-1, .cm-header-1)) {
+	font-family: var(--ft-h1-family) !important;
+	font-weight: var(--ft-h1-weight) !important;
+	font-style: var(--ft-h1-style) !important;
+}
+body.ft-force.ft-h2 :is(.markdown-rendered h2, .markdown-source-view :is(.HyperMD-header-2, .cm-header-2)) {
+	font-family: var(--ft-h2-family) !important;
+	font-weight: var(--ft-h2-weight) !important;
+	font-style: var(--ft-h2-style) !important;
+}
+body.ft-force.ft-h3 :is(.markdown-rendered h3, .markdown-source-view :is(.HyperMD-header-3, .cm-header-3)) {
+	font-family: var(--ft-h3-family) !important;
+	font-weight: var(--ft-h3-weight) !important;
+	font-style: var(--ft-h3-style) !important;
+}
+body.ft-force.ft-h4 :is(.markdown-rendered h4, .markdown-source-view :is(.HyperMD-header-4, .cm-header-4)) {
+	font-family: var(--ft-h4-family) !important;
+	font-weight: var(--ft-h4-weight) !important;
+	font-style: var(--ft-h4-style) !important;
+}
+body.ft-force.ft-h5 :is(.markdown-rendered h5, .markdown-source-view :is(.HyperMD-header-5, .cm-header-5)) {
+	font-family: var(--ft-h5-family) !important;
+	font-weight: var(--ft-h5-weight) !important;
+	font-style: var(--ft-h5-style) !important;
+}
+body.ft-force.ft-h6 :is(.markdown-rendered h6, .markdown-source-view :is(.HyperMD-header-6, .cm-header-6)) {
+	font-family: var(--ft-h6-family) !important;
+	font-weight: var(--ft-h6-weight) !important;
+	font-style: var(--ft-h6-style) !important;
+}
+
+body.ft-force.ft-italic :is(.markdown-source-view .cm-em:not(.cm-strong):not(.cm-header),
+	.markdown-rendered :is(em, i):not(:is(h1, h2, h3, h4, h5, h6) *)) {
+	font-family: var(--ft-italic-family) !important;
+	font-weight: var(--ft-italic-weight) !important;
+	font-style: var(--ft-italic-style) !important;
+}
+body.ft-force.ft-bold :is(.markdown-source-view .cm-strong:not(.cm-em):not(.cm-header),
+	.markdown-rendered :is(strong, b):not(:is(h1, h2, h3, h4, h5, h6) *)) {
+	font-family: var(--ft-bold-family) !important;
+	font-weight: var(--ft-bold-weight) !important;
+	font-style: var(--ft-bold-style) !important;
+}
+/* After Italic and Bold with the same specificity, so it wins for nested <strong><em>. */
+body.ft-force.ft-bold-italic :is(.markdown-source-view .cm-strong.cm-em:not(.cm-header),
+	.markdown-rendered :is(strong, b) :is(em, i):not(:is(h1, h2, h3, h4, h5, h6) *),
+	.markdown-rendered :is(em, i) :is(strong, b):not(:is(h1, h2, h3, h4, h5, h6) *)) {
+	font-family: var(--ft-bold-italic-family) !important;
+	font-weight: var(--ft-bold-italic-weight) !important;
+	font-style: var(--ft-bold-italic-style) !important;
+}
+
+body.ft-force.ft-code-inline :is(.markdown-source-view .cm-inline-code, .markdown-rendered :not(pre) > code) {
+	font-family: var(--ft-code-inline-family) !important;
+	font-weight: var(--ft-code-inline-weight) !important;
+	font-style: var(--ft-code-inline-style) !important;
+}
+body.ft-force.ft-code-block :is(.markdown-source-view .HyperMD-codeblock, .markdown-rendered pre, .markdown-rendered pre code) {
+	font-family: var(--ft-code-block-family) !important;
+	font-weight: var(--ft-code-block-weight) !important;
+	font-style: var(--ft-code-block-style) !important;
+}
+
 /* ---------- Size ----------
    --ft-<slot>-adjust is font-size-adjust from sizeAdjust(): a manual size, or x-height matching.
    font-size-adjust inherits, so with ft-sized every place a slot owns sets its own value or none,

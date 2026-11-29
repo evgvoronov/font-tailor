@@ -21,6 +21,8 @@ interface Data {
 	imported?: string[];
 	/** Scale inline fonts to Text's x-height. Unset means on. */
 	matchXHeight?: boolean;
+	/** Apply the fonts with !important so theme rules cannot win. Unset means off. */
+	forceFonts?: boolean;
 }
 
 export default class FontTailorPlugin extends Plugin {
@@ -346,7 +348,7 @@ export default class FontTailorPlugin extends Plugin {
 				}
 			}
 		}
-		this.body.apply([...this.docs].map((d) => d.body), this.slots, this.info, this.adjust());
+		this.body.apply([...this.docs].map((d) => d.body), this.slots, this.info, this.adjust(), this.data.forceFonts === true);
 		if (JSON.stringify([...this.missing]) !== before) this.onChange?.();
 		void this.measureRatios();
 	}
@@ -361,6 +363,11 @@ export default class FontTailorPlugin extends Plugin {
 
 	async setMatchXHeight(on: boolean): Promise<void> {
 		this.data.matchXHeight = on;
+		await this.commit();
+	}
+
+	async setForceFonts(on: boolean): Promise<void> {
+		this.data.forceFonts = on;
 		await this.commit();
 	}
 
