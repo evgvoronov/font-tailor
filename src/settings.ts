@@ -9,7 +9,7 @@ import { SCRIPTS, missingScripts, scriptsOf } from './scripts';
 import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, styleName } from './slots';
 
 /** Settings search finds the tab by these. */
-const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Reset all overrides', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
+const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
 
 // Obsidian lists this tab under the manifest name, "Font Tailor".
 export class FontTailorSettingTab extends PluginSettingTab {
@@ -82,6 +82,10 @@ export class FontTailorSettingTab extends PluginSettingTab {
 			.setName('Match x-height of mixed fonts')
 			.setDesc('When italic, bold or inline code use another font than the text, scale it to the height of the text\'s lowercase letters.')
 			.addToggle((t) => t.setValue(this.plugin.data.matchXHeight !== false).onChange((v) => void this.plugin.setMatchXHeight(v)));
+		new Setting(left)
+			.setName('Override theme fonts')
+			.setDesc('Turn on when your theme ignores the fonts set here. Your fonts then also win over CSS snippets.')
+			.addToggle((t) => t.setValue(this.plugin.data.forceFonts === true).onChange((v) => void this.plugin.setForceFonts(v)));
 		this.slotsEl = left.createDiv();
 		this.resetAll = new Setting(left).setName('Reset all overrides').addButton((b) =>
 			destructive(b).setButtonText('Reset all').onClick(() => {

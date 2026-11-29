@@ -19,6 +19,7 @@ export function fontCss(r: Resolved): Partial<CSSStyleDeclaration> {
 const CLASS_KEY: Partial<Record<SlotId, string>> = {
 	text: 'text', 'text.italic': 'italic', 'text.bold': 'bold', 'text.boldItalic': 'bold-italic',
 	interface: 'interface', 'mono.inline': 'code-inline', 'mono.block': 'code-block',
+	h1: 'h1', h2: 'h2', h3: 'h3', h4: 'h4', h5: 'h5', h6: 'h6',
 };
 const OBSIDIAN_VAR: Partial<Record<SlotId, string>> = {
 	text: '--font-text', interface: '--font-interface', mono: '--font-monospace',
@@ -29,8 +30,8 @@ const HEADINGS: SlotId[] = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
 export class BodyFonts {
 	private applied: { body: HTMLElement; props: string[]; classes: string[] }[] = [];
 
-	/** `adjust` is font-size-adjust per slot, from sizeAdjust(). */
-	apply(bodies: HTMLElement[], values: SlotValues, info: FontLookup, adjust: Partial<Record<SlotId, number>> = {}): void {
+	/** `adjust` is font-size-adjust per slot, from sizeAdjust(). `force` turns on the !important rules in styles.css. */
+	apply(bodies: HTMLElement[], values: SlotValues, info: FontLookup, adjust: Partial<Record<SlotId, number>> = {}, force = false): void {
 		const props: Record<string, string> = {};
 		const classes: string[] = [];
 		for (const id of new Set([...Object.keys(CLASS_KEY), ...Object.keys(OBSIDIAN_VAR), ...HEADINGS] as SlotId[])) {
@@ -45,8 +46,6 @@ export class BodyFonts {
 				props[`--${id}-font`] = stack;
 				props[`--${id}-weight`] = weight;
 				props[`--${id}-style`] = style;
-				const a = adjust[id];
-				if (a) props[`--ft-${id}-adjust`] = String(a);
 			}
 			const key = CLASS_KEY[id];
 			if (key) {
@@ -60,6 +59,7 @@ export class BodyFonts {
 		}
 		// Turns on the size rules in styles.css, which also stop one slot's size from reaching the next.
 		if (Object.keys(adjust).length) classes.push('ft-sized');
+		if (force && classes.length) classes.push('ft-force');
 		for (const body of bodies) {
 			body.setCssProps(props);
 			body.addClasses(classes);
