@@ -30,7 +30,7 @@ const HEADINGS: SlotId[] = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
 export class BodyFonts {
 	private applied: { body: HTMLElement; props: string[]; classes: string[] }[] = [];
 
-	/** `adjust` is font-size-adjust per slot, from sizeAdjust(). `force` turns on the !important rules in styles.css. */
+	/** `adjust` is font-size-adjust per slot, from sizeAdjust(). `force` turns on the ft-force rules in styles.css, which outrank theme selectors. */
 	apply(bodies: HTMLElement[], values: SlotValues, info: FontLookup, adjust: Partial<Record<SlotId, number>> = {}, force = false): void {
 		const props: Record<string, string> = {};
 		const classes: string[] = [];
