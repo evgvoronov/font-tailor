@@ -21,7 +21,7 @@ interface Data {
 	imported?: string[];
 	/** Scale inline fonts to Text's x-height. Unset means on. */
 	matchXHeight?: boolean;
-	/** Apply the fonts with !important so theme rules cannot win. Unset means off. */
+	/** Apply the fonts with selectors that outrank theme rules. Unset means off. */
 	forceFonts?: boolean;
 }
 
