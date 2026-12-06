@@ -3,7 +3,7 @@ import { tuple } from './fonts';
 import type FontTailorPlugin from './main';
 import { keepsBlock, missingScripts, scriptsOf } from './scripts';
 import { deviceOnly, sourceLabel } from './sources';
-import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, nearestWeight, parentOf, resolve, slotRole, styleName, tupleStyles, usedBy, usedFirst, weightName } from './slots';
+import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, styleName, tupleStyles, usedBy, usedFirst, weightName } from './slots';
 
 const CATS: [string, string][] = [['all', 'All'], ['mine', 'My fonts'], ['downloaded', 'Downloaded'], ['serif', 'Serif'], ['sans', 'Sans'], ['mono', 'Mono'], ['display', 'Display'], ['hand', 'Handwriting']];
 const CAT_LABEL: Record<string, string> = Object.fromEntries(CATS);
@@ -455,6 +455,11 @@ export class FontPicker extends Modal {
 			slider.setValue(100);
 			preview();
 		});
+		if (!sizeAdjustSupported((el.win as Window & { CSS?: typeof CSS }).CSS)) {
+			slider.setDisabled(true);
+			auto.disabled = true;
+			el.createSpan({ cls: 'ft-warn', text: 'Size needs a newer Obsidian installer: download it from obsidian.md/download.' });
+		}
 	}
 
 	private value(f: FontInfo): SlotValue {

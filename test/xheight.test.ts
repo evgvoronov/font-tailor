@@ -2,7 +2,7 @@
 // Size: x-height matching (Auto), manual sizes, their inheritance, and loading old settings. Run: npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type FontInfo, type Resolved, type SlotValues, exRatio, loadSlots, sizeAdjust, slotSize } from '../src/slots.ts';
+import { type FontInfo, type Resolved, type SlotValues, exRatio, loadSlots, sizeAdjust, sizeAdjustSupported, slotSize } from '../src/slots.ts';
 
 const font = (family: string): FontInfo => ({ family, category: 'mono', subsets: ['latin'], weights: [400, 700], italics: [] });
 const info = (f: string) => font(f);
@@ -76,4 +76,12 @@ void test('settings from 1.0 load unchanged; bad sizes are dropped', () => {
 	assert.deepEqual(loadSlots(undefined), {});
 	const saved = { text: { ...v('Literata'), size: 1.15 }, h1: { ...v('Lora'), size: 7 }, h2: { ...v('Lora'), size: 'big' } } as unknown as SlotValues;
 	assert.deepEqual(loadSlots(saved), { text: { ...v('Literata'), size: 1.15 }, h1: v('Lora'), h2: v('Lora') });
+});
+
+void test('sizeAdjustSupported asks CSS.supports and never warns when it cannot ask', () => {
+	assert.equal(sizeAdjustSupported({ supports: (p, v) => p === 'font-size-adjust' && v === 'none' }), true);
+	assert.equal(sizeAdjustSupported({ supports: () => false }), false); // Chromium 126 and older
+	assert.equal(sizeAdjustSupported(undefined), true);
+	assert.equal(sizeAdjustSupported({}), true);
+	assert.equal(sizeAdjustSupported({ supports: () => { throw new Error('old API'); } }), true);
 });
