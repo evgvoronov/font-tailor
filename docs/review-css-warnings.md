@@ -77,3 +77,7 @@ Moving the rules into a constructed stylesheet in JS would hide the warning from
 ### Recommendation
 
 The warning is a warning: the plugin is already published. If it does not block anything, take Option 3 with the `CSS.supports` note now (an hour, honest to users on old installers), and leave the property in place. If the owner wants the plugin page clean, take Option 1. It is the only option that removes the warning and keeps the feature, at about 2 days of work plus checks in several themes. Option 2 costs nearly as much as Option 1 and drops a feature, so it is not worth it.
+
+### Decision (2026-12-06)
+
+The owner picked the honest variant of Option 3. `font-size-adjust` stays in `styles.css`. When `CSS.supports('font-size-adjust', 'none')` is false in the window that shows the settings (`sizeAdjustSupported()` in `slots.ts`), the plugin warns once per session with a Notice, shows the same text under **Match x-height of mixed fonts**, and disables the **Size** slider in the picker with a hint to download the latest installer. Fonts still apply, at their natural size. Scaling `font-size` from JS (Option 1) is postponed.

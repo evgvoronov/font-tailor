@@ -6,7 +6,7 @@ import { defaultScripts, keepsBlock } from './scripts';
 import { FONT_FILE, IMPORT_FOLDER, SourceSettings, defaultSources, measureScripts, nodeFs, renders, scanDeviceFolders, scanSystem, scanVault } from './sources';
 import { readFontFile } from './fontfile';
 import { FontTailorSettingTab } from './settings';
-import { FontInfo, Resolved, SLOT_IDS, SlotId, SlotValue, SlotValues, exRatio, loadSlots, nearestWeight, resolve, sizeAdjust, usedBy } from './slots';
+import { FontInfo, Resolved, SLOT_IDS, SlotId, SlotValue, SlotValues, exRatio, loadSlots, nearestWeight, OLD_INSTALLER, resolve, sizeAdjust, usedBy } from './slots';
 
 interface Data {
 	slots: SlotValues;
@@ -46,6 +46,7 @@ export default class FontTailorPlugin extends Plugin {
 	private ratios = new Map<string, number>();
 	/** A slot value the picker shows live while its size slider moves; not saved. */
 	private draft: { slot: SlotId; value: SlotValue; font: FontInfo } | null = null;
+	private warnedOldInstaller = false;
 
 	async onload() {
 		const saved = (await this.loadData()) as Partial<Data> | null;
@@ -65,6 +66,13 @@ export default class FontTailorPlugin extends Plugin {
 		});
 		// Finishes downloads that failed earlier (offline). Does nothing when all files are there.
 		this.app.workspace.onLayoutReady(() => this.sync());
+	}
+
+	/** The old-installer notice, once per session; the settings row repeats it without a popup. */
+	warnOldInstaller(): void {
+		if (this.warnedOldInstaller) return;
+		this.warnedOldInstaller = true;
+		new Notice(OLD_INSTALLER, 10000);
 	}
 
 	addDoc(doc: Document): void {

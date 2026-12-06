@@ -6,7 +6,7 @@ import { renderNote } from './note';
 import { FontPicker } from './picker';
 import { SourcesModal } from './sourcesModal';
 import { SCRIPTS, missingScripts, scriptsOf } from './scripts';
-import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, styleName } from './slots';
+import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
 
 /** Settings search finds the tab by these. */
 const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
@@ -78,10 +78,15 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		this.sourcesRow = new Setting(left)
 			.setName('Font sources')
 			.addButton((b) => b.setButtonText('Manage').onClick(() => new SourcesModal(this.app, this.plugin).open()));
-		new Setting(left)
+		const match = new Setting(left)
 			.setName('Match x-height of mixed fonts')
 			.setDesc('When italic, bold or inline code use another font than the text, scale it to the height of the text\'s lowercase letters.')
 			.addToggle((t) => t.setValue(this.plugin.data.matchXHeight !== false).onChange((v) => void this.plugin.setMatchXHeight(v)));
+		// The settings window can be a separate window, so check the one this tab is in.
+		if (!sizeAdjustSupported((el.win as Window & { CSS?: typeof CSS }).CSS)) {
+			match.descEl.createDiv({ cls: 'ft-warn', text: OLD_INSTALLER });
+			this.plugin.warnOldInstaller();
+		}
 		new Setting(left)
 			.setName('Override theme fonts')
 			.setDesc('Turn on when your theme ignores the fonts set here. Your fonts then also win over CSS snippets.')

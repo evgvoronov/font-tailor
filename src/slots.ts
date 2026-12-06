@@ -261,6 +261,21 @@ export function sizeAdjust(values: SlotValues, info: FontLookup, ratio: (r: Reso
 	return out;
 }
 
+/** Shown in settings and once per session when Chromium (installers 1.7.4 and older) drops font-size-adjust. */
+export const OLD_INSTALLER = 'Your Obsidian installer is too old: matching x-height and the Size slider will not work. Download the latest installer from obsidian.md/download and reinstall Obsidian.';
+
+/**
+ * Whether this window's Chromium applies font-size-adjust (127 and later). `css` is the window's CSS object.
+ * Uses the two-argument CSS.supports, the oldest form. Without the API it says yes, so nobody gets a false warning.
+ */
+export function sizeAdjustSupported(css: { supports?: (property: string, value: string) => boolean } | undefined): boolean {
+	try {
+		return typeof css?.supports !== 'function' || css.supports('font-size-adjust', 'none');
+	} catch {
+		return true;
+	}
+}
+
 /** Slots as any version saved them. 1.0 had no size; a size outside the slider's range is dropped. */
 export function loadSlots(saved: SlotValues | undefined): SlotValues {
 	const out: SlotValues = {};
