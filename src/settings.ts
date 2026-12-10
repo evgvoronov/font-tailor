@@ -1,5 +1,8 @@
-import { App, ButtonComponent, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, requireApiVersion, setIcon } from 'obsidian';
+import { App, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, setIcon } from 'obsidian';
 import { fontCss } from './apply';
+import { exportSettings, importSettings } from './backupUi';
+import { overrideCount, overridesText, resetQuestion } from './confirm';
+import { ConfirmModal, destructive } from './confirmModal';
 import type FontTailorPlugin from './main';
 import { DownloadsSection } from './downloads';
 import { renderNote } from './note';
@@ -9,7 +12,7 @@ import { SCRIPTS, missingScripts, scriptsOf } from './scripts';
 import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
 
 /** Settings search finds the tab by these. */
-const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
+const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Export settings', 'Import settings', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
 
 // Obsidian lists this tab under the manifest name, "Font Tailor".
 export class FontTailorSettingTab extends PluginSettingTab {
@@ -20,6 +23,7 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	private sourcesRow: Setting | null = null;
 	private resetAll: Setting | null = null;
 	private downloads: DownloadsSection | null = null;
+	private resetModal: ConfirmModal | null = null;
 
 	constructor(app: App, private plugin: FontTailorPlugin) {
 		super(app, plugin);
@@ -94,12 +98,25 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		this.slotsEl = left.createDiv();
 		this.resetAll = new Setting(left).setName('Reset all overrides').addButton((b) =>
 			destructive(b).setButtonText('Reset all').onClick(() => {
-				const n = Object.keys(this.plugin.data.slots).length;
-				void this.plugin.changeSlots((s) => {
-					for (const k of Object.keys(s) as SlotId[]) delete s[k];
-				}, `Reset ${n} override${n === 1 ? '' : 's'}`);
+				const question = resetQuestion(this.plugin.data.slots);
+				// A second click before the dialog shows must not open another one.
+				if (!question || (this.resetModal && !this.resetModal.closed)) return;
+				this.resetModal = new ConfirmModal(this.app, this.plugin.modals, 'Reset all overrides', question, 'Reset', () => {
+					// Counted again: the slots may have changed while the dialog was open.
+					const n = overrideCount(this.plugin.data.slots);
+					if (!n) return;
+					void this.plugin.changeSlots((s) => {
+						for (const k of Object.keys(s) as SlotId[]) delete s[k];
+					}, `Reset ${overridesText(n)}`);
+				});
+				this.resetModal.open();
 			}),
 		);
+		new Setting(left)
+			.setName('Back up settings')
+			.setDesc('Save the fonts, sizes, languages, font sources and toggles to a JSON file in the vault, or load them from one.')
+			.addButton((b) => b.setButtonText('Export').onClick(() => void exportSettings(this.plugin)))
+			.addButton((b) => b.setButtonText('Import').onClick(() => importSettings(this.plugin)));
 		this.downloads = new DownloadsSection(left.createDiv(), this.plugin);
 
 		const aside = el.createDiv({ cls: ['ft-preview', this.plugin.data.previewCollapsed ? 'is-collapsed' : ''] });
@@ -181,10 +198,10 @@ export class FontTailorSettingTab extends PluginSettingTab {
 			const kids = area.createDiv('ft-children');
 			for (const k of a.kids) this.slotRow(kids, k, this.inheritDesc(k)).settingEl.addClass('ft-child');
 		}
-		const n = Object.keys(values).length;
+		const n = overrideCount(values);
 		this.resetAll?.setDesc(n === 0
 			? 'Nothing is overridden. Obsidian uses its own fonts.'
-			: `Clears ${n} override${n === 1 ? '' : 's'} and gives the fonts back to Obsidian. Downloaded font files stay in the vault until you delete them below.`);
+			: `Clears ${overridesText(n)} and gives the fonts back to Obsidian. Downloaded font files stay in the vault until you delete them below.`);
 		for (const c of this.resetAll?.components ?? []) c.setDisabled(n === 0);
 	}
 
@@ -282,11 +299,4 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		e.preventDefault();
 		this.pick(t.dataset.slot as SlotId);
 	}
-}
-
-/** setDestructive() is Obsidian 1.13+; before that the same look comes from the mod-warning class. */
-function destructive(b: ButtonComponent): ButtonComponent {
-	if (requireApiVersion('1.13.0')) return b.setDestructive();
-	b.buttonEl.addClass('mod-warning');
-	return b;
 }

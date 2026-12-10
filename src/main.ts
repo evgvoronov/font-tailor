@@ -1,5 +1,8 @@
-import { Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
+import { Modal, Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss, fontStack } from './apply';
+import { Backup, applyBackup, restoreSnapshot, takeSnapshot } from './backup';
+import { LatestUndo } from './confirm';
+import { exportSettings, importSettings } from './backupUi';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
 import { defaultScripts, keepsBlock } from './scripts';
@@ -47,11 +50,16 @@ export default class FontTailorPlugin extends Plugin {
 	/** A slot value the picker shows live while its size slider moves; not saved. */
 	private draft: { slot: SlotId; value: SlotValue; font: FontInfo } | null = null;
 	private warnedOldInstaller = false;
+	private undo = new LatestUndo();
+	/** Dialogs to close when the plugin unloads, so none can save after that. */
+	readonly modals = new Set<Modal>();
 
 	async onload() {
 		const saved = (await this.loadData()) as Partial<Data> | null;
 		this.data = { fonts: {}, files: {}, ...saved, slots: loadSlots(saved?.slots) };
 		this.addSettingTab(new FontTailorSettingTab(this.app, this));
+		this.addCommand({ id: 'export-settings', name: 'Export settings', callback: () => void exportSettings(this) });
+		this.addCommand({ id: 'import-settings', name: 'Import settings', callback: () => importSettings(this) });
 		// Not activeDocument: that is the settings window when the plugin is enabled from there.
 		this.docs.add(this.app.workspace.containerEl.doc);
 		this.registerEvent(this.app.workspace.on('window-open', (_, win) => this.addDoc(win.document)));
@@ -63,6 +71,7 @@ export default class FontTailorPlugin extends Plugin {
 			this.body.clear();
 			this.faces.clear();
 			this.preview.clear();
+			for (const m of [...this.modals]) m.close();
 		});
 		// Finishes downloads that failed earlier (offline). Does nothing when all files are there.
 		this.app.workspace.onLayoutReady(() => this.sync());
@@ -111,6 +120,7 @@ export default class FontTailorPlugin extends Plugin {
 
 	async setSources(sources: SourceSettings): Promise<void> {
 		this.data.sources = sources;
+		this.undo.next();
 		this.local = null;
 		await this.saveData(this.data);
 		await this.getLocalFonts();
@@ -300,12 +310,41 @@ export default class FontTailorPlugin extends Plugin {
 
 	/** Changes the slots, applies them and offers Undo in a notice. */
 	async changeSlots(change: (slots: SlotValues) => void, message: string, font?: FontInfo): Promise<void> {
-		const prev = structuredClone(this.data.slots);
+		const prev = takeSnapshot(this.data);
 		if (font) this.data.fonts[font.family] = font;
 		change(this.data.slots);
 		await this.commit();
+		this.offerUndo(message, prev);
+	}
+
+	/**
+	 * Replaces the backed-up settings with an imported backup and offers Undo in a notice. If saving
+	 * fails, the settings in memory go back to what they were and the error is rethrown.
+	 */
+	async restore(backup: Backup, name: string): Promise<void> {
+		const prev = takeSnapshot(this.data);
+		try {
+			applyBackup(this.data, backup);
+			this.local = null;
+			await this.commit();
+		} catch (e) {
+			restoreSnapshot(this.data, prev);
+			this.local = null;
+			this.applyFonts();
+			this.onChange?.();
+			throw e;
+		}
+		this.offerUndo(`Imported settings from ${name}`, prev);
+	}
+
+	/** A notice whose Undo puts back `prev`; it does nothing once a later change has offered its own Undo. */
+	private offerUndo(message: string, prev: Backup): void {
+		const live = this.undo.next();
 		notify(message, () => {
-			this.data.slots = prev;
+			if (!live()) return;
+			const sources = JSON.stringify(this.data.sources);
+			restoreSnapshot(this.data, prev);
+			if (JSON.stringify(this.data.sources) !== sources) this.local = null;
 			void this.commit();
 		});
 	}
@@ -316,6 +355,8 @@ export default class FontTailorPlugin extends Plugin {
 	}
 
 	private async commit(): Promise<void> {
+		// Any later change retires the Undo of earlier ones.
+		this.undo.next();
 		await this.saveData(this.data);
 		this.applyFonts();
 		this.onChange?.();
