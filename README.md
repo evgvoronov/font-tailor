@@ -16,6 +16,8 @@ Change the fonts Obsidian uses, either broadly or one style at a time. Pick from
 - **Size per slot.** The picker's **Size** slider (80% to 130%) overrides the automatic size for one slot; **Auto** returns it to x-height matching. Slots that take their font from it take its size too, unless they set their own. A slot with a manual size shows it next to its style, for example **115%**, and its reset clears the size with the font.
 - **Override theme fonts.** Some themes set fonts on headings, emphasis, code or menus directly and win over the plugin. Turn on **Override theme fonts** and every slot you set wins over the theme's and CSS snippets' rules, unless they mark the font `!important`. Slots you left on Obsidian stay with the theme. Off by default.
 - **Your languages.** Tell the plugin which scripts you write in (Latin, Cyrillic, Greek, CJK, Thai and others). The picker shows a sample line for each, can hide fonts that miss one, and a slot warns when its font lacks a script.
+- **Reset all, with a question first.** **Reset all** asks "Reset 3 overrides?" before it clears anything; **Cancel** keeps every slot. It counts the slots that have a font set, and those are exactly what it clears: languages, font sources and the toggles stay. The button is disabled when no slot is set. The notice after a reset still offers Undo.
+- **Export and import settings.** **Export** writes the slots (font, weight, italic, size), your languages, font sources, the two toggles and the font details of the fonts in use to a JSON file in the vault. **Import** reads such a file back. Use it to keep a copy before **Reset all**, or to move a setup to another vault. Both are also commands: **Font Tailor: Export settings** and **Font Tailor: Import settings**.
 - **Your own fonts.** Use TTF, OTF, WOFF and WOFF2 files from vault folders, import font files into the vault, and on desktop use folders outside the vault and the fonts installed on your computer.
 
 ![Settings: the slot tree on the left and the preview note on the right](design/screenshots/v3/settings-wide.png)
@@ -31,7 +33,16 @@ Change the fonts Obsidian uses, either broadly or one style at a time. Pick from
 1. Open **Settings → Font Tailor**.
 2. Select **Change** next to **My languages** if the defaults (Latin plus the scripts of Obsidian's language and your system languages) are not what you write in.
 3. Select the font box of a slot (for example **Text**) to open the picker, choose a font, weight and italic, then select **Use**. To make the slot larger or smaller, move **Size**; the notes and the preview follow while you drag.
-4. To return a slot to its parent, select the reset icon next to it. **Reset all** clears every override.
+4. To return a slot to its parent, select the reset icon next to it. **Reset all** clears every override after you confirm.
+
+## Export and import settings
+
+1. Select **Export** next to **Back up settings** (or run **Font Tailor: Export settings** from the command palette). The plugin writes `font-tailor-settings-YYYY-MM-DD.json` to the vault root. Exporting again on the same day replaces that day's file.
+2. To restore, select **Import** (or run **Font Tailor: Import settings**) and choose the file. The list shows the vault's JSON files, newest first. The imported settings replace the current slots, languages, font sources and toggles; the notice offers Undo.
+
+The file holds a `format` name, a `version` number and the `settings`. Import checks the whole file before it changes anything. A file that is not valid JSON, is not a Font Tailor settings file, was made by a newer plugin version, or has a missing field or a value of the wrong type is refused with a notice, and the settings stay as they were. Unknown fields are ignored.
+
+Downloaded font files are not in the export. After an import, the plugin downloads the Google fonts the slots need that are not in the vault yet. Fonts from vault folders, device folders or installed fonts must be on the device for the slots to use them.
 
 Removing an override or disabling the plugin gives the fonts back to Obsidian.
 
@@ -73,6 +84,7 @@ The requests contain only font family names, weights, styles and subsets. Nothin
 - `<config folder>/plugins/font-tailor/catalog.json`: the cached Google Fonts list.
 - `<config folder>/plugins/font-tailor/data.json`: settings.
 - `fonts/` in the vault root: font files you import.
+- `font-tailor-settings-YYYY-MM-DD.json` in the vault root: settings you export.
 
 `<config folder>` is usually `.obsidian`. Downloaded and imported files stay in the vault after you remove an override or disable the plugin. Delete downloaded fonts no slot uses in **Settings → Font Tailor → Downloaded fonts**; delete imported files by hand.
 
@@ -88,9 +100,9 @@ Needs Node.js 18 or newer (tests need 22.6 or newer).
 - `npm run dev` rebuilds `main.js` from `src/main.ts` on every change.
 - `npm run build` type-checks and makes a production build.
 - `npm run lint` runs ESLint with the Obsidian rules.
-- `npm test` checks the fallback chain, the font file parser, the "in use" and "downloaded" logic, the size maths, size inheritance and loading settings from 1.0 (`test/`).
+- `npm test` checks the fallback chain, the font file parser, the "in use" and "downloaded" logic, the size maths, size inheritance, loading settings from 1.0, the export and import format and the Reset all count (`test/`).
 
-Source map: `slots.ts` (slot tree, fallback chain, fonts in use, sizes and x-height matching), `scripts.ts` (writing systems and samples), `catalog.ts` (font list), `fonts.ts` (downloads and font faces), `fontfile.ts` (font table parser), `sources.ts` and `sourcesModal.ts` (local font sources), `apply.ts` (body classes and CSS variables; the selectors are in `styles.css`), `settings.ts`, `downloads.ts` (downloaded fonts section), `picker.ts`, `note.ts` (preview).
+Source map: `slots.ts` (slot tree, fallback chain, fonts in use, sizes and x-height matching), `scripts.ts` (writing systems and samples), `catalog.ts` (font list), `fonts.ts` (downloads and font faces), `fontfile.ts` (font table parser), `sources.ts` and `sourcesModal.ts` (local font sources), `apply.ts` (body classes and CSS variables; the selectors are in `styles.css`), `backup.ts` (export and import format), `backupUi.ts` (export file and import picker), `confirm.ts` (Reset all count), `settings.ts`, `downloads.ts` (downloaded fonts section), `picker.ts`, `note.ts` (preview).
 
 ## Releasing
 

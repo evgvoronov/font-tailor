@@ -1,5 +1,7 @@
 import { Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss, fontStack } from './apply';
+import { Backup, applyBackup, collectBackup } from './backup';
+import { exportSettings, importSettings } from './backupUi';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
 import { defaultScripts, keepsBlock } from './scripts';
@@ -52,6 +54,8 @@ export default class FontTailorPlugin extends Plugin {
 		const saved = (await this.loadData()) as Partial<Data> | null;
 		this.data = { fonts: {}, files: {}, ...saved, slots: loadSlots(saved?.slots) };
 		this.addSettingTab(new FontTailorSettingTab(this.app, this));
+		this.addCommand({ id: 'export-settings', name: 'Export settings', callback: () => void exportSettings(this) });
+		this.addCommand({ id: 'import-settings', name: 'Import settings', callback: () => importSettings(this) });
 		// Not activeDocument: that is the settings window when the plugin is enabled from there.
 		this.docs.add(this.app.workspace.containerEl.doc);
 		this.registerEvent(this.app.workspace.on('window-open', (_, win) => this.addDoc(win.document)));
@@ -306,6 +310,19 @@ export default class FontTailorPlugin extends Plugin {
 		await this.commit();
 		notify(message, () => {
 			this.data.slots = prev;
+			void this.commit();
+		});
+	}
+
+	/** Replaces the backed-up settings with an imported backup and offers Undo in a notice. */
+	async restore(backup: Backup, name: string): Promise<void> {
+		const prev = collectBackup(this.data);
+		applyBackup(this.data, backup);
+		this.local = null;
+		await this.commit();
+		notify(`Imported settings from ${name}`, () => {
+			applyBackup(this.data, prev);
+			this.local = null;
 			void this.commit();
 		});
 	}

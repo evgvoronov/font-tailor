@@ -1,5 +1,7 @@
-import { App, ButtonComponent, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, requireApiVersion, setIcon } from 'obsidian';
+import { App, ButtonComponent, ExtraButtonComponent, Menu, Modal, Platform, PluginSettingTab, Setting, SettingDefinitionItem, requireApiVersion, setIcon } from 'obsidian';
 import { fontCss } from './apply';
+import { exportSettings, importSettings } from './backupUi';
+import { overrideCount, overridesText, resetQuestion } from './confirm';
 import type FontTailorPlugin from './main';
 import { DownloadsSection } from './downloads';
 import { renderNote } from './note';
@@ -9,7 +11,7 @@ import { SCRIPTS, missingScripts, scriptsOf } from './scripts';
 import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
 
 /** Settings search finds the tab by these. */
-const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
+const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Export settings', 'Import settings', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
 
 // Obsidian lists this tab under the manifest name, "Font Tailor".
 export class FontTailorSettingTab extends PluginSettingTab {
@@ -94,12 +96,21 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		this.slotsEl = left.createDiv();
 		this.resetAll = new Setting(left).setName('Reset all overrides').addButton((b) =>
 			destructive(b).setButtonText('Reset all').onClick(() => {
-				const n = Object.keys(this.plugin.data.slots).length;
-				void this.plugin.changeSlots((s) => {
-					for (const k of Object.keys(s) as SlotId[]) delete s[k];
-				}, `Reset ${n} override${n === 1 ? '' : 's'}`);
+				const question = resetQuestion(this.plugin.data.slots);
+				if (!question) return;
+				const n = overrideCount(this.plugin.data.slots);
+				new ConfirmModal(this.app, 'Reset all overrides', question, 'Reset', () => {
+					void this.plugin.changeSlots((s) => {
+						for (const k of Object.keys(s) as SlotId[]) delete s[k];
+					}, `Reset ${overridesText(n)}`);
+				}).open();
 			}),
 		);
+		new Setting(left)
+			.setName('Back up settings')
+			.setDesc('Save the fonts, sizes, languages, font sources and toggles to a JSON file in the vault, or load them from one.')
+			.addButton((b) => b.setButtonText('Export').onClick(() => void exportSettings(this.plugin)))
+			.addButton((b) => b.setButtonText('Import').onClick(() => importSettings(this.plugin)));
 		this.downloads = new DownloadsSection(left.createDiv(), this.plugin);
 
 		const aside = el.createDiv({ cls: ['ft-preview', this.plugin.data.previewCollapsed ? 'is-collapsed' : ''] });
@@ -181,10 +192,10 @@ export class FontTailorSettingTab extends PluginSettingTab {
 			const kids = area.createDiv('ft-children');
 			for (const k of a.kids) this.slotRow(kids, k, this.inheritDesc(k)).settingEl.addClass('ft-child');
 		}
-		const n = Object.keys(values).length;
+		const n = overrideCount(values);
 		this.resetAll?.setDesc(n === 0
 			? 'Nothing is overridden. Obsidian uses its own fonts.'
-			: `Clears ${n} override${n === 1 ? '' : 's'} and gives the fonts back to Obsidian. Downloaded font files stay in the vault until you delete them below.`);
+			: `Clears ${overridesText(n)} and gives the fonts back to Obsidian. Downloaded font files stay in the vault until you delete them below.`);
 		for (const c of this.resetAll?.components ?? []) c.setDisabled(n === 0);
 	}
 
@@ -281,6 +292,20 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		if (!t?.dataset.slot) return;
 		e.preventDefault();
 		this.pick(t.dataset.slot as SlotId);
+	}
+}
+
+/** Asks before a change; the action button comes first, as in Obsidian's own dialogs. */
+class ConfirmModal extends Modal {
+	constructor(app: App, title: string, text: string, action: string, onConfirm: () => void) {
+		super(app);
+		this.setTitle(title).setContent(text);
+		const buttons = this.modalEl.createDiv('modal-button-container');
+		destructive(new ButtonComponent(buttons)).setButtonText(action).onClick(() => {
+			this.close();
+			onConfirm();
+		});
+		new ButtonComponent(buttons).setButtonText('Cancel').onClick(() => this.close());
 	}
 }
 
