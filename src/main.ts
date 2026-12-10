@@ -1,5 +1,6 @@
 import { Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss, fontStack } from './apply';
+import { Backup, Restorable, backupText, oneAtATime, parseBackup, undoImport } from './backup';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
 import { defaultScripts, keepsBlock } from './scripts';
@@ -52,6 +53,8 @@ export default class FontTailorPlugin extends Plugin {
 		const saved = (await this.loadData()) as Partial<Data> | null;
 		this.data = { fonts: {}, files: {}, ...saved, slots: loadSlots(saved?.slots) };
 		this.addSettingTab(new FontTailorSettingTab(this.app, this));
+		this.addCommand({ id: 'export-settings', name: 'Export settings', callback: () => void this.exportSettings() });
+		this.addCommand({ id: 'import-settings', name: 'Import settings', callback: () => this.chooseSettingsFile() });
 		// Not activeDocument: that is the settings window when the plugin is enabled from there.
 		this.docs.add(this.app.workspace.containerEl.doc);
 		this.registerEvent(this.app.workspace.on('window-open', (_, win) => this.addDoc(win.document)));
@@ -112,6 +115,7 @@ export default class FontTailorPlugin extends Plugin {
 	async setSources(sources: SourceSettings): Promise<void> {
 		this.data.sources = sources;
 		this.local = null;
+		this.buffers.clear();
 		await this.saveData(this.data);
 		await this.getLocalFonts();
 		this.onChange?.();
@@ -269,8 +273,13 @@ export default class FontTailorPlugin extends Plugin {
 		if (!this.buffers.has(path)) {
 			const node = nodeFs();
 			let buf: ArrayBuffer | null = null;
+			// Only font files inside a folder added in Font sources: a settings file from elsewhere must not point at other files.
+			const allowed = node && FONT_FILE.test(path) && this.sources.deviceFolders.some((dir) => {
+				const rel = node.path.relative(dir, path);
+				return !!rel && !rel.startsWith('..') && !node.path.isAbsolute(rel);
+			});
 			try {
-				if (node) {
+				if (node && allowed) {
 					const b = node.fs.readFileSync(path);
 					buf = new Uint8Array(b).buffer;
 				}
@@ -306,6 +315,62 @@ export default class FontTailorPlugin extends Plugin {
 		await this.commit();
 		notify(message, () => {
 			this.data.slots = prev;
+			void this.commit();
+		});
+	}
+
+	/** Writes fonts, sizes and languages to a new JSON file in the vault root. */
+	exportSettings = oneAtATime(async () => {
+		// Google fonts chosen before font entries were stored come from the catalog.
+		await this.getCatalog().catch(() => []);
+		const { slots, matchXHeight, forceFonts } = this.data;
+		let path = 'Font Tailor settings.json';
+		for (let i = 2; await this.app.vault.adapter.exists(path); i++) path = `Font Tailor settings ${i}.json`;
+		try {
+			const text = backupText({ slots, scripts: this.scripts, matchXHeight: matchXHeight !== false, forceFonts: forceFonts === true }, this.info);
+			await this.app.vault.create(path, text);
+			new Notice(`Settings exported to "${path}" in the vault.`);
+		} catch (e) {
+			new Notice(`Could not export settings: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	});
+
+	/** Opens the system file picker and imports the chosen settings file. */
+	chooseSettingsFile(): void {
+		// In the document, or iOS ignores click().
+		const input = activeDocument.body.createEl('input', { type: 'file', attr: { accept: '.json,application/json', hidden: '' } });
+		input.addEventListener('cancel', () => input.remove());
+		input.addEventListener('change', () => {
+			input.remove();
+			const file = input.files?.[0];
+			if (file) void file.text().then((text) => this.importSettings(text), (e: unknown) => new Notice(`Could not read ${file.name}: ${String(e)}`));
+		});
+		input.click();
+	}
+
+	/** Replaces fonts, sizes and languages with a settings file's; a bad file changes nothing. Offers Undo. */
+	async importSettings(text: string): Promise<void> {
+		let b: Backup;
+		try {
+			b = parseBackup(text);
+		} catch (e) {
+			new Notice(`Could not import settings: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.`, 10000);
+			return;
+		}
+		const { slots, fonts, scripts, matchXHeight, forceFonts } = this.data;
+		const prev: Restorable = structuredClone({ slots, fonts, scripts, matchXHeight, forceFonts });
+		const next: Restorable = { slots: b.slots, fonts: { ...fonts, ...b.fonts }, scripts: b.scripts, matchXHeight: b.matchXHeight, forceFonts: b.forceFonts };
+		Object.assign(this.data, next);
+		try {
+			await this.commit();
+		} catch (e) {
+			Object.assign(this.data, prev);
+			new Notice(`Could not save the imported settings: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.`, 10000);
+			return;
+		}
+		const n = Object.keys(b.slots).length;
+		notify(`Imported settings with ${n} override${n === 1 ? '' : 's'}`, () => {
+			undoImport(this.data, prev, next);
 			void this.commit();
 		});
 	}
@@ -370,11 +435,14 @@ export default class FontTailorPlugin extends Plugin {
 	}
 
 	async setMatchXHeight(on: boolean): Promise<void> {
+		// The settings tab sets the toggle after an import; that is not a change.
+		if (on === (this.data.matchXHeight !== false)) return;
 		this.data.matchXHeight = on;
 		await this.commit();
 	}
 
 	async setForceFonts(on: boolean): Promise<void> {
+		if (on === (this.data.forceFonts === true)) return;
 		this.data.forceFonts = on;
 		await this.commit();
 	}
@@ -464,12 +532,17 @@ export default class FontTailorPlugin extends Plugin {
 		if (!changed) return;
 		await this.saveData(this.data);
 		this.applyFonts();
+		// Sizes measured while the download was pending used the fallback font.
+		void this.measureRatios(true);
 		this.onChange?.();
 	}
 }
 
-/** A notice with an Undo button. */
+let lastUndo: Notice | null = null;
+
+/** A notice with an Undo button. It replaces the previous one, whose Undo would revert newer changes. */
 function notify(message: string, undo: () => void): void {
+	lastUndo?.hide();
 	const frag = createFragment((f) => {
 		const row = f.createDiv('ft-notice');
 		row.createSpan({ cls: 'ft-notice-msg', text: message });
@@ -481,6 +554,7 @@ function notify(message: string, undo: () => void): void {
 		});
 	});
 	const notice = new Notice(frag, 6000);
+	lastUndo = notice;
 }
 
 /** One x-height ratio per font stack, weight and style. */

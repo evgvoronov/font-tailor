@@ -31,7 +31,8 @@ Change the fonts Obsidian uses, either broadly or one style at a time. Pick from
 1. Open **Settings → Font Tailor**.
 2. Select **Change** next to **My languages** if the defaults (Latin plus the scripts of Obsidian's language and your system languages) are not what you write in.
 3. Select the font box of a slot (for example **Text**) to open the picker, choose a font, weight and italic, then select **Use**. To make the slot larger or smaller, move **Size**; the notes and the preview follow while you drag.
-4. To return a slot to its parent, select the reset icon next to it. **Reset all** clears every override.
+4. To return a slot to its parent, select the reset icon next to it. **Reset all** asks first, then clears every override. It is unavailable when nothing is overridden.
+5. To keep a copy of your setup, select **Export** next to **Settings file**, or run **Font Tailor: Export settings** from the command palette. The file holds the font, style and size of each slot, **My languages**, and the two toggles. Select **Import** (or run **Font Tailor: Import settings**) and choose that file to get them back, in this vault or another one. Google Fonts the file uses are downloaded again if the vault lacks them. Fonts from a vault folder or a folder on your computer are not copied into the file, only their file paths, so they come back only where those files exist; a folder on your computer must also be listed in **Font sources**. Keep this in mind before sharing the file: those paths can include your user name. A file that is damaged or not from Font Tailor is refused with the reason, and nothing changes. After an import, the notice offers **Undo**.
 
 Removing an override or disabling the plugin gives the fonts back to Obsidian.
 
@@ -42,7 +43,7 @@ All sources share the same picker (filter **My fonts**), slots and fallback chai
 - **Google Fonts.** Always on. A font is downloaded when a slot uses it, then works offline.
 - **Vault folders.** By default `<config folder>/fonts` (usually `.obsidian/fonts`) and `fonts/`, plus any folders you add. These sync with the vault and work on mobile.
 - **Import font files.** Choose or drop TTF, OTF, WOFF or WOFF2 files. They are copied into `fonts/` in the vault, so they sync.
-- **Folders on this device** (desktop only). Folders outside the vault.
+- **Folders on this device** (desktop only). Folders outside the vault. Font Tailor reads font files only from folders in this list, so removing a folder also stops the fonts from it.
 - **Installed fonts** (desktop only). The fonts installed on the computer.
 
 ![The Font sources window](design/screenshots/v2/sources-modal.png)
@@ -73,6 +74,7 @@ The requests contain only font family names, weights, styles and subsets. Nothin
 - `<config folder>/plugins/font-tailor/catalog.json`: the cached Google Fonts list.
 - `<config folder>/plugins/font-tailor/data.json`: settings.
 - `fonts/` in the vault root: font files you import.
+- `Font Tailor settings.json` in the vault root: written by **Export**. Later exports add a number to the name instead of overwriting.
 
 `<config folder>` is usually `.obsidian`. Downloaded and imported files stay in the vault after you remove an override or disable the plugin. Delete downloaded fonts no slot uses in **Settings → Font Tailor → Downloaded fonts**; delete imported files by hand.
 

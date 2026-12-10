@@ -1,15 +1,16 @@
-import { App, ButtonComponent, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, requireApiVersion, setIcon } from 'obsidian';
+import { App, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, ToggleComponent, setIcon } from 'obsidian';
 import { fontCss } from './apply';
+import { ConfirmModal, destructive } from './confirm';
 import type FontTailorPlugin from './main';
 import { DownloadsSection } from './downloads';
 import { renderNote } from './note';
 import { FontPicker } from './picker';
 import { SourcesModal } from './sourcesModal';
 import { SCRIPTS, missingScripts, scriptsOf } from './scripts';
-import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
+import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resetQuestion, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
 
 /** Settings search finds the tab by these. */
-const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
+const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Settings file', 'Export settings', 'Import settings', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
 
 // Obsidian lists this tab under the manifest name, "Font Tailor".
 export class FontTailorSettingTab extends PluginSettingTab {
@@ -19,6 +20,8 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	private langs: Setting | null = null;
 	private sourcesRow: Setting | null = null;
 	private resetAll: Setting | null = null;
+	private matchToggle: ToggleComponent | null = null;
+	private forceToggle: ToggleComponent | null = null;
 	private downloads: DownloadsSection | null = null;
 
 	constructor(app: App, private plugin: FontTailorPlugin) {
@@ -42,6 +45,18 @@ export class FontTailorSettingTab extends PluginSettingTab {
 				return () => this.teardown();
 			},
 		}];
+	}
+
+	/** Asks before clearing every override; asks again if the count changed while the dialog was open. */
+	private askReset(): void {
+		const n = Object.keys(this.plugin.data.slots).length;
+		if (!n) return;
+		new ConfirmModal(this.app, resetQuestion(n), 'Сбросить', () => {
+			if (Object.keys(this.plugin.data.slots).length !== n) return this.askReset();
+			void this.plugin.changeSlots((s) => {
+				for (const k of Object.keys(s) as SlotId[]) delete s[k];
+			}, `Reset ${n} override${n === 1 ? '' : 's'}`);
+		}).open();
 	}
 
 	display(): void {
@@ -81,7 +96,7 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		const match = new Setting(left)
 			.setName('Match x-height of mixed fonts')
 			.setDesc('When italic, bold or inline code use another font than the text, scale it to the height of the text\'s lowercase letters.')
-			.addToggle((t) => t.setValue(this.plugin.data.matchXHeight !== false).onChange((v) => void this.plugin.setMatchXHeight(v)));
+			.addToggle((t) => (this.matchToggle = t).setValue(this.plugin.data.matchXHeight !== false).onChange((v) => void this.plugin.setMatchXHeight(v)));
 		// The settings window can be a separate window, so check the one this tab is in.
 		if (!sizeAdjustSupported((el.win as Window & { CSS?: typeof CSS }).CSS)) {
 			match.descEl.createDiv({ cls: 'ft-warn', text: OLD_INSTALLER });
@@ -90,16 +105,16 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		new Setting(left)
 			.setName('Override theme fonts')
 			.setDesc('Turn on when your theme ignores the fonts set here. Your fonts then also win over CSS snippets.')
-			.addToggle((t) => t.setValue(this.plugin.data.forceFonts === true).onChange((v) => void this.plugin.setForceFonts(v)));
+			.addToggle((t) => (this.forceToggle = t).setValue(this.plugin.data.forceFonts === true).onChange((v) => void this.plugin.setForceFonts(v)));
 		this.slotsEl = left.createDiv();
 		this.resetAll = new Setting(left).setName('Reset all overrides').addButton((b) =>
-			destructive(b).setButtonText('Reset all').onClick(() => {
-				const n = Object.keys(this.plugin.data.slots).length;
-				void this.plugin.changeSlots((s) => {
-					for (const k of Object.keys(s) as SlotId[]) delete s[k];
-				}, `Reset ${n} override${n === 1 ? '' : 's'}`);
-			}),
+			destructive(b).setButtonText('Reset all').onClick(() => this.askReset()),
 		);
+		new Setting(left)
+			.setName('Settings file')
+			.setDesc('Export saves fonts, sizes and languages to a JSON file in the vault. Import loads such a file back.')
+			.addButton((b) => b.setButtonText('Export').onClick(() => void this.plugin.exportSettings()))
+			.addButton((b) => b.setButtonText('Import').onClick(() => this.plugin.chooseSettingsFile()));
 		this.downloads = new DownloadsSection(left.createDiv(), this.plugin);
 
 		const aside = el.createDiv({ cls: ['ft-preview', this.plugin.data.previewCollapsed ? 'is-collapsed' : ''] });
@@ -126,6 +141,11 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	}
 
 	private render(): void {
+		// An import can change these while the tab is open.
+		const match = this.plugin.data.matchXHeight !== false;
+		const force = this.plugin.data.forceFonts === true;
+		if (this.matchToggle && this.matchToggle.getValue() !== match) this.matchToggle.setValue(match);
+		if (this.forceToggle && this.forceToggle.getValue() !== force) this.forceToggle.setValue(force);
 		this.renderLanguages();
 		this.renderSlots();
 		this.downloads?.render();
@@ -282,11 +302,4 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		e.preventDefault();
 		this.pick(t.dataset.slot as SlotId);
 	}
-}
-
-/** setDestructive() is Obsidian 1.13+; before that the same look comes from the mod-warning class. */
-function destructive(b: ButtonComponent): ButtonComponent {
-	if (requireApiVersion('1.13.0')) return b.setDestructive();
-	b.buttonEl.addClass('mod-warning');
-	return b;
 }
