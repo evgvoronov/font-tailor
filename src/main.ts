@@ -1,6 +1,6 @@
 import { Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss, fontStack } from './apply';
-import { Backup, Restorable, backupText, parseBackup, undoImport } from './backup';
+import { Backup, Restorable, backupText, oneAtATime, parseBackup, undoImport } from './backup';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
 import { defaultScripts, keepsBlock } from './scripts';
@@ -320,7 +320,7 @@ export default class FontTailorPlugin extends Plugin {
 	}
 
 	/** Writes fonts, sizes and languages to a new JSON file in the vault root. */
-	async exportSettings(): Promise<void> {
+	exportSettings = oneAtATime(async () => {
 		// Google fonts chosen before font entries were stored come from the catalog.
 		await this.getCatalog().catch(() => []);
 		const { slots, matchXHeight, forceFonts } = this.data;
@@ -333,7 +333,7 @@ export default class FontTailorPlugin extends Plugin {
 		} catch (e) {
 			new Notice(`Could not export settings: ${e instanceof Error ? e.message : String(e)}`);
 		}
-	}
+	});
 
 	/** Opens the system file picker and imports the chosen settings file. */
 	chooseSettingsFile(): void {

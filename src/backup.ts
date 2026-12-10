@@ -107,3 +107,17 @@ export function undoImport(data: Restorable, prev: Restorable, imported: Restora
 	if (data.matchXHeight === imported.matchXHeight) data.matchXHeight = prev.matchXHeight;
 	if (data.forceFonts === imported.forceFonts) data.forceFonts = prev.forceFonts;
 }
+
+/** Wraps fn so a call made while an earlier one runs does nothing, like a double click on Export. */
+export function oneAtATime(fn: () => Promise<void>): () => Promise<void> {
+	let busy = false;
+	return async () => {
+		if (busy) return;
+		busy = true;
+		try {
+			await fn();
+		} finally {
+			busy = false;
+		}
+	};
+}

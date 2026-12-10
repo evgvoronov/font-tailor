@@ -2,7 +2,7 @@
 // Settings file format. Run: npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { backupText, parseBackup, undoImport } from '../src/backup.ts';
+import { backupText, oneAtATime, parseBackup, undoImport } from '../src/backup.ts';
 import type { FontInfo, SlotValues } from '../src/slots.ts';
 
 const lora: FontInfo = { family: 'Lora', category: 'serif', subsets: ['latin', 'cyrillic'], weights: [400, 700], italics: [400, 700] };
@@ -83,4 +83,18 @@ void test('Undo of an import keeps a language or toggle changed after the import
 	const data = structuredClone({ ...imported, matchXHeight: false, scripts: ['cyrillic'] });
 	undoImport(data, prev, imported);
 	assert.deepEqual(data, { slots: {}, fonts: {}, scripts: ['cyrillic'], matchXHeight: false, forceFonts: false });
+});
+
+void test('a second export while the first runs is ignored', async () => {
+	const pending: (() => void)[] = [];
+	const run = oneAtATime(() => new Promise<void>((r) => pending.push(r)));
+	const first = run();
+	const second = run();
+	assert.equal(pending.length, 1);
+	pending.forEach((r) => r());
+	await Promise.all([first, second]);
+	const third = run();
+	assert.equal(pending.length, 2);
+	pending[1]!();
+	await third;
 });
