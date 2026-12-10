@@ -2,8 +2,8 @@
 // Settings export and import, and the Reset all count. Run: npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BACKUP_FORMAT, BACKUP_VERSION, type Backup, applyBackup, collectBackup, parseBackup, serializeBackup } from '../src/backup.ts';
-import { overrideCount, resetQuestion } from '../src/confirm.ts';
+import { BACKUP_FORMAT, BACKUP_PREFIX, BACKUP_VERSION, type Backup, applyBackup, collectBackup, exportFileName, parseBackup, restoreSnapshot, serializeBackup, takeSnapshot } from '../src/backup.ts';
+import { LatestUndo, overrideCount, resetQuestion } from '../src/confirm.ts';
 
 const lora = { family: 'Lora', category: 'serif', subsets: ['latin', 'cyrillic'], weights: [400, 700], italics: [400] };
 const mine = { family: 'Mine', category: 'sans-serif', subsets: ['latin'], weights: [400], italics: [], source: 'vault' as const, origin: 'fonts', files: [{ path: 'fonts/Mine.ttf', weight: 400, italic: false }] };
@@ -104,6 +104,14 @@ void test('wrong types and values are rejected', () => {
 	assert.throws(() => parseBackup(file((j) => (j.settings.forceFonts = 1))), /forceFonts must be true or false/);
 	assert.throws(() => parseBackup(file((j) => ((j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.source = 'ftp'))), /not a known source/);
 	assert.throws(() => parseBackup(file((j) => ((j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.family = 'Other'))), /does not match its key/);
+	assert.throws(() => parseBackup(slot({ family: '   ', weight: 400, italic: false })), /family is empty/);
+	assert.throws(() => parseBackup(slot({ family: 'Nowhere', weight: 400, italic: false })), /slots\.text uses "Nowhere", which is missing from fonts/);
+	assert.throws(() => parseBackup(file((j) => delete (j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.files)), /fonts\.Mine\.files must list the font files/);
+	assert.throws(() => parseBackup(file((j) => ((j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.files = []))), /fonts\.Mine\.files must list the font files/);
+	for (const bad of ['', ' ', '.', '/']) {
+		assert.throws(() => parseBackup(file((j) => ((j.settings.sources as Record<string, unknown>).vaultFolders = ['fonts', bad]))), /sources\.vaultFolders\[1\] must name a folder/);
+		assert.throws(() => parseBackup(file((j) => ((j.settings.sources as Record<string, unknown>).deviceFolders = [bad]))), /sources\.deviceFolders\[0\] must name a folder/);
+	}
 });
 
 void test('a bad file leaves the settings as they were', () => {
@@ -135,4 +143,44 @@ void test('Reset all counts the slots it clears and asks only when there are som
 	assert.equal(resetQuestion({}), null);
 	// A key left without a value is not an override.
 	assert.equal(resetQuestion({ text: undefined }), null);
+});
+
+void test('Undo of an import puts back the exact snapshot, font info included', () => {
+	const data: Backup = { slots: { text: { family: 'Lora', weight: 400, italic: false } }, scripts: ['latin'], fonts: { Lora: lora } };
+	const before = structuredClone(data);
+	const prev = takeSnapshot(data);
+	applyBackup(data, parseBackup(serializeBackup({ slots: { mono: { family: 'Mine', weight: 400, italic: false } }, fonts: { Mine: mine }, forceFonts: true, sources: { vaultFolders: ['x'], deviceFolders: [], systemFonts: false } })));
+	assert.ok(data.fonts.Mine);
+	restoreSnapshot(data, prev);
+	assert.deepEqual(data, before);
+});
+
+void test('Undo of Reset all puts back slots, languages, sources, toggles and font info', () => {
+	const data = sample();
+	const before = structuredClone(data);
+	const prev = takeSnapshot(data);
+	data.slots = {};
+	restoreSnapshot(data, prev);
+	assert.deepEqual(data, before);
+	// The snapshot is a copy: later changes do not leak into it.
+	data.slots.text!.family = 'Changed';
+	assert.equal(prev.slots.text?.family, 'Lora');
+});
+
+void test('only the newest Undo works', () => {
+	const undo = new LatestUndo();
+	const reset = undo.next();
+	assert.equal(reset(), true);
+	const imported = undo.next();
+	assert.equal(reset(), false);
+	assert.equal(imported(), true);
+	undo.next();
+	assert.equal(imported(), false);
+});
+
+void test('export file names carry date and time and the import prefix', () => {
+	const name = exportFileName(new Date(2026, 0, 5, 9, 7, 3));
+	assert.equal(name, 'font-tailor-settings-2026-01-05-09-07-03.json');
+	assert.ok(name.startsWith(BACKUP_PREFIX));
+	assert.notEqual(exportFileName(new Date(2026, 0, 5, 9, 7, 4)), name);
 });

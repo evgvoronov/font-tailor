@@ -33,6 +33,25 @@ export function collectBackup(data: Backup): Backup {
 	return out;
 }
 
+/** Everything Undo needs: the backed-up settings plus all stored font info, not only the fonts in use. */
+export function takeSnapshot(data: Backup): Backup {
+	return { ...collectBackup(data), fonts: structuredClone(data.fonts) };
+}
+
+/** Puts back a snapshot exactly, font info included (applyBackup only adds font info). */
+export function restoreSnapshot(data: Backup, snap: Backup): void {
+	applyBackup(data, snap);
+	data.fonts = structuredClone(snap.fonts);
+}
+
+/** Exports are named by date and time, so a new export never replaces an older one. */
+export const BACKUP_PREFIX = 'font-tailor-settings-';
+
+export function exportFileName(d: Date): string {
+	const p = (n: number) => String(n).padStart(2, '0');
+	return `${BACKUP_PREFIX}${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.json`;
+}
+
 export function serializeBackup(data: Backup): string {
 	return JSON.stringify({ format: BACKUP_FORMAT, version: BACKUP_VERSION, settings: collectBackup(data) }, null, '\t') + '\n';
 }
@@ -62,6 +81,9 @@ export function parseBackup(text: string): Backup {
 		if (info.family !== family) fail(`fonts.${family}.family does not match its key.`);
 		fonts[family] = info;
 	}
+	for (const [id, v] of Object.entries(slots)) {
+		if (v && !fonts[v.family]) fail(`slots.${id} uses "${v.family}", which is missing from fonts.`);
+	}
 	const out: Backup = { slots, fonts };
 	if (s.scripts !== undefined) {
 		const ids = strings(s.scripts, 'scripts');
@@ -73,8 +95,8 @@ export function parseBackup(text: string): Backup {
 	if (s.sources !== undefined) {
 		const src = obj(s.sources, 'sources');
 		out.sources = {
-			vaultFolders: strings(src.vaultFolders, 'sources.vaultFolders'),
-			deviceFolders: strings(src.deviceFolders, 'sources.deviceFolders'),
+			vaultFolders: folders(src.vaultFolders, 'sources.vaultFolders'),
+			deviceFolders: folders(src.deviceFolders, 'sources.deviceFolders'),
 			systemFonts: bool(src.systemFonts, 'sources.systemFonts'),
 		};
 	}
@@ -96,7 +118,7 @@ export function applyBackup(data: Backup, backup: Backup): void {
 function slotValue(v: unknown, at: string): SlotValue {
 	const o = obj(v, at);
 	const family = str(o.family, `${at}.family`);
-	if (!family) fail(`${at}.family is empty.`);
+	if (!family.trim()) fail(`${at}.family is empty.`);
 	const out: SlotValue = { family, weight: weight(o.weight, `${at}.weight`), italic: bool(o.italic, `${at}.italic`) };
 	if (o.size !== undefined) {
 		const size = num(o.size, `${at}.size`);
@@ -126,6 +148,7 @@ function fontInfo(v: unknown, at: string): FontInfo {
 			return { path: str(fo.path, `${at}.files[${i}].path`), weight: weight(fo.weight, `${at}.files[${i}].weight`), italic: bool(fo.italic, `${at}.files[${i}].italic`) };
 		});
 	}
+	if ((out.source === 'vault' || out.source === 'folder') && !out.files?.length) fail(`${at}.files must list the font files.`);
 	if (o.unknownScripts !== undefined) out.unknownScripts = bool(o.unknownScripts, `${at}.unknownScripts`);
 	return out;
 }
@@ -152,6 +175,13 @@ function str(v: unknown, at: string): string {
 
 function strings(v: unknown, at: string): string[] {
 	return list(v, at).map((x, i) => str(x, `${at}[${i}]`));
+}
+
+/** A folder path that is not empty and not the root: "" or "." would scan the whole vault. */
+function folders(v: unknown, at: string): string[] {
+	const out = strings(v, at);
+	out.forEach((p, i) => ['', '.', '/'].includes(p.trim()) && fail(`${at}[${i}] must name a folder.`));
+	return out;
 }
 
 function num(v: unknown, at: string): number {

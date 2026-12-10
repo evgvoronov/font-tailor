@@ -1,46 +1,96 @@
-import { App, FuzzySuggestModal, Notice, TFile } from 'obsidian';
-import { parseBackup, serializeBackup } from './backup';
+import { App, FuzzySuggestModal, Modal, Notice, TFile } from 'obsidian';
+import { BACKUP_PREFIX, exportFileName, parseBackup, serializeBackup } from './backup';
+import { ConfirmModal } from './confirmModal';
 import type FontTailorPlugin from './main';
 
-/** Writes the settings to font-tailor-settings-<date>.json in the vault root. Exporting again the same day replaces that file. */
-export async function exportSettings(plugin: FontTailorPlugin): Promise<void> {
-	const d = new Date();
-	const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-	const path = `font-tailor-settings-${date}.json`;
-	const text = serializeBackup(plugin.data);
+let exporting: Promise<void> | null = null;
+
+/** Writes the settings to a new font-tailor-settings-<date>-<time>.json in the vault root. A click while one is running joins it. */
+export function exportSettings(plugin: FontTailorPlugin): Promise<void> {
+	exporting ??= writeExport(plugin).finally(() => (exporting = null));
+	return exporting;
+}
+
+async function writeExport(plugin: FontTailorPlugin): Promise<void> {
+	const vault = plugin.app.vault;
+	const path = exportFileName(new Date());
 	try {
-		const file = plugin.app.vault.getAbstractFileByPath(path);
-		if (file instanceof TFile) await plugin.app.vault.modify(file, text);
-		else await plugin.app.vault.create(path, text);
+		const text = serializeBackup(plugin.data);
+		// Never write a file that Import would refuse, for example after a hand edit of data.json.
+		parseBackup(text);
+		let file = vault.getAbstractFileByPath(path);
+		if (file && !(file instanceof TFile)) throw new Error(`"${path}" is a folder.`);
+		if (!file) {
+			try {
+				await vault.create(path, text);
+			} catch (e) {
+				// Created in the meantime, for example by sync: fall through to the existing-file case.
+				file = vault.getAbstractFileByPath(path);
+				if (!(file instanceof TFile)) throw e;
+			}
+		}
+		if (file instanceof TFile) {
+			// Only ever replace our own export (same second); anything else is left alone.
+			try {
+				parseBackup(await vault.read(file));
+			} catch {
+				throw new Error(`"${path}" already exists and is not a settings export.`);
+			}
+			await vault.modify(file, text);
+		}
 		new Notice(`Exported settings to "${path}".`);
 	} catch (e) {
 		console.error('Font Tailor: export', e);
-		new Notice(`Could not export settings: ${e instanceof Error ? e.message : String(e)}`);
+		new Notice(`Could not export settings. ${message(e)}`, 10000);
 	}
 }
 
-/** Lets the user pick a JSON file in the vault, newest first, and imports it. A bad file changes nothing. */
+/** Lets the user pick an exported settings file, asks, then imports it. A bad file or a failed save changes nothing. */
 export function importSettings(plugin: FontTailorPlugin): void {
-	new BackupFileModal(plugin.app, async (file) => {
+	const files = plugin.app.vault.getFiles()
+		.filter((f) => f.extension === 'json' && f.basename.startsWith(BACKUP_PREFIX))
+		.sort((a, b) => b.stat.mtime - a.stat.mtime);
+	if (!files.length) {
+		new Notice(`No exported settings in the vault. Import lists JSON files whose name starts with "${BACKUP_PREFIX}".`, 10000);
+		return;
+	}
+	new BackupFileModal(plugin.app, plugin.modals, files, async (file) => {
+		const fail = (e: unknown) => new Notice(`Could not import "${file.path}". ${message(e)} Nothing was changed.`, 10000);
 		let backup;
 		try {
 			backup = parseBackup(await plugin.app.vault.read(file));
 		} catch (e) {
-			new Notice(`Could not import "${file.path}". ${e instanceof Error ? e.message : String(e)} Nothing was changed.`, 10000);
+			fail(e);
 			return;
 		}
-		await plugin.restore(backup, file.name);
+		new ConfirmModal(plugin.app, plugin.modals, 'Import settings', `Replace settings with "${file.path}"?`, 'Replace', () => {
+			plugin.restore(backup, file.name).catch(fail);
+		}).open();
 	}).open();
 }
 
+function message(e: unknown): string {
+	return e instanceof Error ? e.message : String(e);
+}
+
 class BackupFileModal extends FuzzySuggestModal<TFile> {
-	constructor(app: App, private onPick: (file: TFile) => Promise<void>) {
+	constructor(app: App, private openSet: Set<Modal>, private files: TFile[], private onPick: (file: TFile) => Promise<void>) {
 		super(app);
 		this.setPlaceholder('Choose a settings file to import');
 	}
 
+	onOpen(): void {
+		void super.onOpen();
+		this.openSet.add(this);
+	}
+
+	onClose(): void {
+		this.openSet.delete(this);
+		super.onClose();
+	}
+
 	getItems(): TFile[] {
-		return this.app.vault.getFiles().filter((f) => f.extension === 'json').sort((a, b) => b.stat.mtime - a.stat.mtime);
+		return this.files;
 	}
 
 	getItemText(file: TFile): string {

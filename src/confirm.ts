@@ -15,3 +15,13 @@ export function resetQuestion(slots: SlotValues): string | null {
 	const n = overrideCount(slots);
 	return n === 0 ? null : `Reset ${overridesText(n)}?`;
 }
+
+/** Only the newest Undo works: an older notice still on screen must not undo over a later change. */
+export class LatestUndo {
+	private n = 0;
+	/** Returns a check that stays true until the next call. */
+	next(): () => boolean {
+		const mine = ++this.n;
+		return () => mine === this.n;
+	}
+}

@@ -1,7 +1,8 @@
-import { App, ButtonComponent, ExtraButtonComponent, Menu, Modal, Platform, PluginSettingTab, Setting, SettingDefinitionItem, requireApiVersion, setIcon } from 'obsidian';
+import { App, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, setIcon } from 'obsidian';
 import { fontCss } from './apply';
 import { exportSettings, importSettings } from './backupUi';
 import { overrideCount, overridesText, resetQuestion } from './confirm';
+import { ConfirmModal, destructive } from './confirmModal';
 import type FontTailorPlugin from './main';
 import { DownloadsSection } from './downloads';
 import { renderNote } from './note';
@@ -22,6 +23,7 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	private sourcesRow: Setting | null = null;
 	private resetAll: Setting | null = null;
 	private downloads: DownloadsSection | null = null;
+	private resetModal: ConfirmModal | null = null;
 
 	constructor(app: App, private plugin: FontTailorPlugin) {
 		super(app, plugin);
@@ -97,13 +99,17 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		this.resetAll = new Setting(left).setName('Reset all overrides').addButton((b) =>
 			destructive(b).setButtonText('Reset all').onClick(() => {
 				const question = resetQuestion(this.plugin.data.slots);
-				if (!question) return;
-				const n = overrideCount(this.plugin.data.slots);
-				new ConfirmModal(this.app, 'Reset all overrides', question, 'Reset', () => {
+				// A second click before the dialog shows must not open another one.
+				if (!question || (this.resetModal && !this.resetModal.closed)) return;
+				this.resetModal = new ConfirmModal(this.app, this.plugin.modals, 'Reset all overrides', question, 'Reset', () => {
+					// Counted again: the slots may have changed while the dialog was open.
+					const n = overrideCount(this.plugin.data.slots);
+					if (!n) return;
 					void this.plugin.changeSlots((s) => {
 						for (const k of Object.keys(s) as SlotId[]) delete s[k];
 					}, `Reset ${overridesText(n)}`);
-				}).open();
+				});
+				this.resetModal.open();
 			}),
 		);
 		new Setting(left)
@@ -293,25 +299,4 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		e.preventDefault();
 		this.pick(t.dataset.slot as SlotId);
 	}
-}
-
-/** Asks before a change; the action button comes first, as in Obsidian's own dialogs. */
-class ConfirmModal extends Modal {
-	constructor(app: App, title: string, text: string, action: string, onConfirm: () => void) {
-		super(app);
-		this.setTitle(title).setContent(text);
-		const buttons = this.modalEl.createDiv('modal-button-container');
-		destructive(new ButtonComponent(buttons)).setButtonText(action).onClick(() => {
-			this.close();
-			onConfirm();
-		});
-		new ButtonComponent(buttons).setButtonText('Cancel').onClick(() => this.close());
-	}
-}
-
-/** setDestructive() is Obsidian 1.13+; before that the same look comes from the mod-warning class. */
-function destructive(b: ButtonComponent): ButtonComponent {
-	if (requireApiVersion('1.13.0')) return b.setDestructive();
-	b.buttonEl.addClass('mod-warning');
-	return b;
 }
