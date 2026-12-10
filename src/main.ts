@@ -324,10 +324,10 @@ export default class FontTailorPlugin extends Plugin {
 		// Google fonts chosen before font entries were stored come from the catalog.
 		await this.getCatalog().catch(() => []);
 		const { slots, matchXHeight, forceFonts } = this.data;
-		const text = backupText({ slots, scripts: this.scripts, matchXHeight: matchXHeight !== false, forceFonts: forceFonts === true }, this.info);
 		let path = 'Font Tailor settings.json';
 		for (let i = 2; await this.app.vault.adapter.exists(path); i++) path = `Font Tailor settings ${i}.json`;
 		try {
+			const text = backupText({ slots, scripts: this.scripts, matchXHeight: matchXHeight !== false, forceFonts: forceFonts === true }, this.info);
 			await this.app.vault.create(path, text);
 			new Notice(`Settings exported to "${path}" in the vault.`);
 		} catch (e) {
@@ -337,8 +337,11 @@ export default class FontTailorPlugin extends Plugin {
 
 	/** Opens the system file picker and imports the chosen settings file. */
 	chooseSettingsFile(): void {
-		const input = createEl('input', { type: 'file', attr: { accept: '.json,application/json' } });
+		// In the document, or iOS ignores click().
+		const input = activeDocument.body.createEl('input', { type: 'file', attr: { accept: '.json,application/json', hidden: '' } });
+		input.addEventListener('cancel', () => input.remove());
 		input.addEventListener('change', () => {
+			input.remove();
 			const file = input.files?.[0];
 			if (file) void file.text().then((text) => this.importSettings(text), (e: unknown) => new Notice(`Could not read ${file.name}: ${String(e)}`));
 		});
@@ -431,11 +434,14 @@ export default class FontTailorPlugin extends Plugin {
 	}
 
 	async setMatchXHeight(on: boolean): Promise<void> {
+		// The settings tab sets the toggle after an import; that is not a change.
+		if (on === (this.data.matchXHeight !== false)) return;
 		this.data.matchXHeight = on;
 		await this.commit();
 	}
 
 	async setForceFonts(on: boolean): Promise<void> {
+		if (on === (this.data.forceFonts === true)) return;
 		this.data.forceFonts = on;
 		await this.commit();
 	}

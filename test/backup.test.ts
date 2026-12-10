@@ -21,6 +21,10 @@ void test('an exported file restores the same fonts, sizes and languages', () =>
 	assert.deepEqual(back, { ...settings, fonts: { Lora: lora, 'My Mono': mine } });
 });
 
+void test('export refuses to write a file that import would refuse', () => {
+	assert.throws(() => backupText(settings, (f) => (f === 'Lora' ? undefined : info(f))), /font "Lora" are not available/);
+});
+
 void test('export keeps only the font entries the slots use', () => {
 	const text = backupText({ ...settings, slots: {} }, info);
 	assert.deepEqual(parseBackup(text).fonts, {});
@@ -62,6 +66,8 @@ void test('broken or foreign files are rejected with a reason', () => {
 		[bad({ fonts: { 'My Mono': { ...mine, source: 'cloud' } } }), /font "My Mono" is damaged/],
 		[bad({ fonts: { 'My Mono': { ...mine, files: [{ path: 1 }] } } }), /font "My Mono" is damaged/],
 		[bad({ fonts: { 'My Mono': { ...mine, files: [] } } }), /font "My Mono" is damaged/],
+		[bad({ fonts: { ...ok.fonts as object, 'My Mono': { ...mine, files: [{ path: 'fonts/../../secret.ttf', weight: 400, italic: false }] } } }), /font "My Mono" is damaged/],
+		[bad({ fonts: { ...ok.fonts as object, 'My Mono': { ...mine, files: [{ path: 'C:/Windows/Fonts/a.ttf', weight: 400, italic: false }] } } }), /font "My Mono" is damaged/],
 		[bad({ fonts: { 'My Mono': mine } }), /font "Lora" is missing/],
 		[bad({ scripts: [] }), /"scripts" must list/],
 		[bad({ scripts: ['latin', 'klingon'] }), /"scripts" must list/],

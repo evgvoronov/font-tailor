@@ -15,12 +15,13 @@ export interface Backup {
 const FORMAT = 1;
 const SOURCES = ['google', 'vault', 'folder', 'system'];
 
-/** The settings file text for the current slots; `info` supplies the font entries. */
+/** The settings file text for the current slots; `info` supplies the font entries. Throws if one is missing, as import would refuse the file. */
 export function backupText(b: Omit<Backup, 'fonts'>, info: FontLookup): string {
 	const fonts: Record<string, FontInfo> = {};
 	for (const family of usedBy(b.slots).keys()) {
 		const f = info(family);
-		if (f) fonts[family] = f;
+		if (!f) throw new Error(`details of font "${family}" are not available yet. Check the connection and try again`);
+		fonts[family] = f;
 	}
 	return JSON.stringify({ fontTailor: FORMAT, ...b, fonts }, null, '\t');
 }
@@ -71,6 +72,8 @@ function fontInfo(v: unknown, family: string): FontInfo {
 	if (v.files !== undefined && !(Array.isArray(v.files) && v.files.every(isLocalFile))) throw bad;
 	// A vault or folder font is only its files.
 	if ((v.source === 'vault' || v.source === 'folder') && !(v.files as unknown[] | undefined)?.length) throw bad;
+	// Vault paths stay inside the vault.
+	if (v.source === 'vault' && (v.files as LocalFile[]).some((f) => /^([\\/]|[a-z]:)|(^|[\\/])\.\.([\\/]|$)/i.test(f.path))) throw bad;
 	const out: FontInfo = { family, category: v.category, subsets: v.subsets, weights: v.weights, italics: v.italics };
 	if (v.source !== undefined) out.source = v.source as FontInfo['source'];
 	if (v.origin !== undefined) out.origin = v.origin;
