@@ -1,12 +1,13 @@
-import { App, ButtonComponent, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, requireApiVersion, setIcon } from 'obsidian';
+import { App, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, setIcon } from 'obsidian';
 import { fontCss } from './apply';
+import { ConfirmModal, destructive } from './confirm';
 import type FontTailorPlugin from './main';
 import { DownloadsSection } from './downloads';
 import { renderNote } from './note';
 import { FontPicker } from './picker';
 import { SourcesModal } from './sourcesModal';
 import { SCRIPTS, missingScripts, scriptsOf } from './scripts';
-import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
+import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resetQuestion, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
 
 /** Settings search finds the tab by these. */
 const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
@@ -95,9 +96,10 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		this.resetAll = new Setting(left).setName('Reset all overrides').addButton((b) =>
 			destructive(b).setButtonText('Reset all').onClick(() => {
 				const n = Object.keys(this.plugin.data.slots).length;
-				void this.plugin.changeSlots((s) => {
+				if (!n) return;
+				new ConfirmModal(this.app, resetQuestion(n), 'Сбросить', () => void this.plugin.changeSlots((s) => {
 					for (const k of Object.keys(s) as SlotId[]) delete s[k];
-				}, `Reset ${n} override${n === 1 ? '' : 's'}`);
+				}, `Reset ${n} override${n === 1 ? '' : 's'}`)).open();
 			}),
 		);
 		this.downloads = new DownloadsSection(left.createDiv(), this.plugin);
@@ -282,11 +284,4 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		e.preventDefault();
 		this.pick(t.dataset.slot as SlotId);
 	}
-}
-
-/** setDestructive() is Obsidian 1.13+; before that the same look comes from the mod-warning class. */
-function destructive(b: ButtonComponent): ButtonComponent {
-	if (requireApiVersion('1.13.0')) return b.setDestructive();
-	b.buttonEl.addClass('mod-warning');
-	return b;
 }

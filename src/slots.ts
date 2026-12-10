@@ -201,6 +201,13 @@ export function inUseLabel(slots: SlotId[]): string {
 	return `In use: ${slots.map((s) => SLOTS[s].name).join(', ')}`;
 }
 
+const OVERRIDES: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'переопределение', few: 'переопределения', many: 'переопределений' };
+
+/** "Сбросить 3 переопределения?", the question before Reset all. */
+export function resetQuestion(n: number): string {
+	return `Сбросить ${n} ${OVERRIDES[new Intl.PluralRules('ru').select(n)] ?? 'переопределений'}?`;
+}
+
 /** Full when every weight and italic of the family is on disk. */
 export function downloadState(files: Downloaded | undefined, font: FontInfo): 'full' | 'partial' | null {
 	if (!files?.tuples.length) return null;
