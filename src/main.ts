@@ -1,6 +1,6 @@
 import { Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss, fontStack } from './apply';
-import { Backup, backupText, parseBackup } from './backup';
+import { Backup, Restorable, backupText, parseBackup, undoImport } from './backup';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
 import { defaultScripts, keepsBlock } from './scripts';
@@ -358,8 +358,9 @@ export default class FontTailorPlugin extends Plugin {
 			return;
 		}
 		const { slots, fonts, scripts, matchXHeight, forceFonts } = this.data;
-		const prev = structuredClone({ slots, fonts, scripts, matchXHeight, forceFonts });
-		Object.assign(this.data, { slots: b.slots, fonts: { ...fonts, ...b.fonts }, scripts: b.scripts, matchXHeight: b.matchXHeight, forceFonts: b.forceFonts });
+		const prev: Restorable = structuredClone({ slots, fonts, scripts, matchXHeight, forceFonts });
+		const next: Restorable = { slots: b.slots, fonts: { ...fonts, ...b.fonts }, scripts: b.scripts, matchXHeight: b.matchXHeight, forceFonts: b.forceFonts };
+		Object.assign(this.data, next);
 		try {
 			await this.commit();
 		} catch (e) {
@@ -369,7 +370,7 @@ export default class FontTailorPlugin extends Plugin {
 		}
 		const n = Object.keys(b.slots).length;
 		notify(`Imported settings with ${n} override${n === 1 ? '' : 's'}`, () => {
-			Object.assign(this.data, prev);
+			undoImport(this.data, prev, next);
 			void this.commit();
 		});
 	}

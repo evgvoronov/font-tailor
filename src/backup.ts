@@ -86,3 +86,24 @@ const isWeight = (v: unknown): v is number => Number.isInteger(v) && (v as numbe
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const weights = (v: unknown): v is number[] => Array.isArray(v) && v.every(isWeight);
 const isLocalFile = (f: unknown): f is LocalFile => isObject(f) && typeof f.path === 'string' && isWeight(f.weight) && typeof f.italic === 'boolean';
+
+/** Settings an import replaces. Unset languages and toggles mean the defaults. */
+export interface Restorable {
+	slots: SlotValues;
+	fonts: Record<string, FontInfo>;
+	scripts?: string[];
+	matchXHeight?: boolean;
+	forceFonts?: boolean;
+}
+
+/**
+ * Undo of an import. Slots and fonts always go back: a slot change posts its own notice, which hides
+ * the import's Undo. Languages and toggles change without a notice, so one changed since the import stays.
+ */
+export function undoImport(data: Restorable, prev: Restorable, imported: Restorable): void {
+	data.slots = prev.slots;
+	data.fonts = prev.fonts;
+	if (JSON.stringify(data.scripts) === JSON.stringify(imported.scripts)) data.scripts = prev.scripts;
+	if (data.matchXHeight === imported.matchXHeight) data.matchXHeight = prev.matchXHeight;
+	if (data.forceFonts === imported.forceFonts) data.forceFonts = prev.forceFonts;
+}

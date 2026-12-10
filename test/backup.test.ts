@@ -2,7 +2,7 @@
 // Settings file format. Run: npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { backupText, parseBackup } from '../src/backup.ts';
+import { backupText, parseBackup, undoImport } from '../src/backup.ts';
 import type { FontInfo, SlotValues } from '../src/slots.ts';
 
 const lora: FontInfo = { family: 'Lora', category: 'serif', subsets: ['latin', 'cyrillic'], weights: [400, 700], italics: [400, 700] };
@@ -74,4 +74,13 @@ void test('broken or foreign files are rejected with a reason', () => {
 		[bad({ matchXHeight: 'yes' }), /"matchXHeight" and "forceFonts"/],
 	];
 	for (const [text, reason] of cases) assert.throws(() => parseBackup(text), reason, text);
+});
+
+void test('Undo of an import keeps a language or toggle changed after the import', () => {
+	const prev = { slots: {}, fonts: {}, scripts: ['latin'], matchXHeight: true, forceFonts: false };
+	const imported = { slots, fonts: { Lora: lora }, scripts: ['latin', 'cyrillic'], matchXHeight: true, forceFonts: true };
+	// After the import the user turned matching off and dropped Latin.
+	const data = structuredClone({ ...imported, matchXHeight: false, scripts: ['cyrillic'] });
+	undoImport(data, prev, imported);
+	assert.deepEqual(data, { slots: {}, fonts: {}, scripts: ['cyrillic'], matchXHeight: false, forceFonts: false });
 });
