@@ -115,6 +115,7 @@ export default class FontTailorPlugin extends Plugin {
 	async setSources(sources: SourceSettings): Promise<void> {
 		this.data.sources = sources;
 		this.local = null;
+		this.buffers.clear();
 		await this.saveData(this.data);
 		await this.getLocalFonts();
 		this.onChange?.();
@@ -272,8 +273,13 @@ export default class FontTailorPlugin extends Plugin {
 		if (!this.buffers.has(path)) {
 			const node = nodeFs();
 			let buf: ArrayBuffer | null = null;
+			// Only font files inside a folder added in Font sources: a settings file from elsewhere must not point at other files.
+			const allowed = node && FONT_FILE.test(path) && this.sources.deviceFolders.some((dir) => {
+				const rel = node.path.relative(dir, path);
+				return !!rel && !rel.startsWith('..') && !node.path.isAbsolute(rel);
+			});
 			try {
-				if (node) {
+				if (node && allowed) {
 					const b = node.fs.readFileSync(path);
 					buf = new Uint8Array(b).buffer;
 				}
@@ -315,6 +321,8 @@ export default class FontTailorPlugin extends Plugin {
 
 	/** Writes fonts, sizes and languages to a new JSON file in the vault root. */
 	async exportSettings(): Promise<void> {
+		// Google fonts chosen before font entries were stored come from the catalog.
+		await this.getCatalog().catch(() => []);
 		const { slots, matchXHeight, forceFonts } = this.data;
 		const text = backupText({ slots, scripts: this.scripts, matchXHeight: matchXHeight !== false, forceFonts: forceFonts === true }, this.info);
 		let path = 'Font Tailor settings.json';
@@ -349,7 +357,13 @@ export default class FontTailorPlugin extends Plugin {
 		const { slots, fonts, scripts, matchXHeight, forceFonts } = this.data;
 		const prev = structuredClone({ slots, fonts, scripts, matchXHeight, forceFonts });
 		Object.assign(this.data, { slots: b.slots, fonts: { ...fonts, ...b.fonts }, scripts: b.scripts, matchXHeight: b.matchXHeight, forceFonts: b.forceFonts });
-		await this.commit();
+		try {
+			await this.commit();
+		} catch (e) {
+			Object.assign(this.data, prev);
+			new Notice(`Could not save the imported settings: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.`, 10000);
+			return;
+		}
 		const n = Object.keys(b.slots).length;
 		notify(`Imported settings with ${n} override${n === 1 ? '' : 's'}`, () => {
 			Object.assign(this.data, prev);
@@ -511,12 +525,17 @@ export default class FontTailorPlugin extends Plugin {
 		if (!changed) return;
 		await this.saveData(this.data);
 		this.applyFonts();
+		// Sizes measured while the download was pending used the fallback font.
+		void this.measureRatios(true);
 		this.onChange?.();
 	}
 }
 
-/** A notice with an Undo button. */
+let lastUndo: Notice | null = null;
+
+/** A notice with an Undo button. It replaces the previous one, whose Undo would revert newer changes. */
 function notify(message: string, undo: () => void): void {
+	lastUndo?.hide();
 	const frag = createFragment((f) => {
 		const row = f.createDiv('ft-notice');
 		row.createSpan({ cls: 'ft-notice-msg', text: message });
@@ -528,6 +547,7 @@ function notify(message: string, undo: () => void): void {
 		});
 	});
 	const notice = new Notice(frag, 6000);
+	lastUndo = notice;
 }
 
 /** One x-height ratio per font stack, weight and style. */

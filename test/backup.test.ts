@@ -36,6 +36,12 @@ void test('extra keys in the file are dropped', () => {
 	assert.deepEqual(back.slots.text, slots.text);
 });
 
+void test('a language listed twice is kept once', () => {
+	const raw = JSON.parse(backupText(settings, info)) as Record<string, unknown>;
+	raw.scripts = ['latin', 'latin'];
+	assert.deepEqual(parseBackup(JSON.stringify(raw)).scripts, ['latin']);
+});
+
 void test('broken or foreign files are rejected with a reason', () => {
 	const ok = JSON.parse(backupText(settings, info)) as Record<string, unknown>;
 	const bad = (patch: Record<string, unknown>) => JSON.stringify({ ...ok, ...patch });
@@ -55,6 +61,8 @@ void test('broken or foreign files are rejected with a reason', () => {
 		[bad({ fonts: { Lora: { ...lora, weights: [400, 'bold'] } } }), /font "Lora" is damaged/],
 		[bad({ fonts: { 'My Mono': { ...mine, source: 'cloud' } } }), /font "My Mono" is damaged/],
 		[bad({ fonts: { 'My Mono': { ...mine, files: [{ path: 1 }] } } }), /font "My Mono" is damaged/],
+		[bad({ fonts: { 'My Mono': { ...mine, files: [] } } }), /font "My Mono" is damaged/],
+		[bad({ fonts: { 'My Mono': mine } }), /font "Lora" is missing/],
 		[bad({ scripts: [] }), /"scripts" must list/],
 		[bad({ scripts: ['latin', 'klingon'] }), /"scripts" must list/],
 		[bad({ matchXHeight: 'yes' }), /"matchXHeight" and "forceFonts"/],

@@ -44,12 +44,13 @@ export function parseBackup(text: string): Backup {
 	}
 	const fonts: Record<string, FontInfo> = {};
 	for (const [family, v] of Object.entries(raw.fonts)) fonts[family] = fontInfo(v, family);
+	for (const family of usedBy(slots).keys()) if (!fonts[family]) throw new Error(`the entry for font "${family}" is missing`);
 	const known = SCRIPTS.map((s) => s.id);
 	if (!Array.isArray(raw.scripts) || !raw.scripts.length || !raw.scripts.every((s) => known.includes(s as string))) {
 		throw new Error(`"scripts" must list one or more of: ${known.join(', ')}`);
 	}
 	if (typeof raw.matchXHeight !== 'boolean' || typeof raw.forceFonts !== 'boolean') throw new Error('"matchXHeight" and "forceFonts" must be true or false');
-	return { slots, fonts, scripts: raw.scripts as string[], matchXHeight: raw.matchXHeight, forceFonts: raw.forceFonts };
+	return { slots, fonts, scripts: [...new Set(raw.scripts as string[])], matchXHeight: raw.matchXHeight, forceFonts: raw.forceFonts };
 }
 
 function slotValue(v: unknown, name: string): SlotValue {
@@ -68,6 +69,8 @@ function fontInfo(v: unknown, family: string): FontInfo {
 	if (v.source !== undefined && !SOURCES.includes(v.source as string)) throw bad;
 	if (v.origin !== undefined && typeof v.origin !== 'string') throw bad;
 	if (v.files !== undefined && !(Array.isArray(v.files) && v.files.every(isLocalFile))) throw bad;
+	// A vault or folder font is only its files.
+	if ((v.source === 'vault' || v.source === 'folder') && !(v.files as unknown[] | undefined)?.length) throw bad;
 	const out: FontInfo = { family, category: v.category, subsets: v.subsets, weights: v.weights, italics: v.italics };
 	if (v.source !== undefined) out.source = v.source as FontInfo['source'];
 	if (v.origin !== undefined) out.origin = v.origin;

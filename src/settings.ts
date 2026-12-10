@@ -47,6 +47,18 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		}];
 	}
 
+	/** Asks before clearing every override; asks again if the count changed while the dialog was open. */
+	private askReset(): void {
+		const n = Object.keys(this.plugin.data.slots).length;
+		if (!n) return;
+		new ConfirmModal(this.app, resetQuestion(n), 'Сбросить', () => {
+			if (Object.keys(this.plugin.data.slots).length !== n) return this.askReset();
+			void this.plugin.changeSlots((s) => {
+				for (const k of Object.keys(s) as SlotId[]) delete s[k];
+			}, `Reset ${n} override${n === 1 ? '' : 's'}`);
+		}).open();
+	}
+
 	display(): void {
 		this.containerEl.empty();
 		this.build(this.containerEl);
@@ -96,13 +108,7 @@ export class FontTailorSettingTab extends PluginSettingTab {
 			.addToggle((t) => (this.forceToggle = t).setValue(this.plugin.data.forceFonts === true).onChange((v) => void this.plugin.setForceFonts(v)));
 		this.slotsEl = left.createDiv();
 		this.resetAll = new Setting(left).setName('Reset all overrides').addButton((b) =>
-			destructive(b).setButtonText('Reset all').onClick(() => {
-				const n = Object.keys(this.plugin.data.slots).length;
-				if (!n) return;
-				new ConfirmModal(this.app, resetQuestion(n), 'Сбросить', () => void this.plugin.changeSlots((s) => {
-					for (const k of Object.keys(s) as SlotId[]) delete s[k];
-				}, `Reset ${n} override${n === 1 ? '' : 's'}`)).open();
-			}),
+			destructive(b).setButtonText('Reset all').onClick(() => this.askReset()),
 		);
 		new Setting(left)
 			.setName('Settings file')
