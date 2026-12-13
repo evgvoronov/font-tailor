@@ -19,8 +19,9 @@ export async function removeFiles(store: FileStore, paths: string[]): Promise<Ma
 	const removed: string[] = [];
 	try {
 		for (const path of saved.keys()) {
-			await store.remove(path);
+			// Counted before the call: a removal that fails may still have removed the file.
 			removed.push(path);
+			await store.remove(path);
 		}
 	} catch (e) {
 		await putBack(e, () => writeFiles(store, new Map(removed.map((p) => [p, saved.get(p)!]))));
@@ -33,8 +34,9 @@ export async function writeFiles(store: FileStore, files: Map<string, ArrayBuffe
 	const written: string[] = [];
 	try {
 		for (const [path, data] of files) {
-			await store.writeBinary(path, data);
+			// Counted before the call: a write that fails may have left a partial file.
 			written.push(path);
+			await store.writeBinary(path, data);
 		}
 	} catch (e) {
 		await putBack(e, () => removeAll(store, written));
@@ -51,12 +53,12 @@ async function putBack(e: unknown, undo: () => Promise<void>): Promise<never> {
 	throw e;
 }
 
-/** Removes every path it can and throws the first error after trying them all. */
+/** Removes every path it can (missing ones are skipped) and throws the first error after trying them all. */
 export async function removeAll(store: FileStore, paths: string[]): Promise<void> {
 	let first: Error | null = null;
 	for (const path of paths) {
 		try {
-			await store.remove(path);
+			if (await store.exists(path)) await store.remove(path);
 		} catch (e) {
 			first ??= e instanceof Error ? e : new Error(`Could not remove "${path}".`);
 		}

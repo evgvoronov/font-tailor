@@ -2,7 +2,7 @@ import { Modal, Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'o
 import { BodyFonts, fontCss, fontStack } from './apply';
 import { Backup, importBackup, restoreSnapshot, takeSnapshot } from './backup';
 import { Changes, OnRollback, RollbackError, after } from './changes';
-import { Download, deleteFamily, importFontFiles, saveDownloads } from './fileFlows';
+import { Download, deleteFamily, importFontFiles, revision, saveDownloads } from './fileFlows';
 import { exportSettings, importSettings } from './backupUi';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
@@ -39,6 +39,8 @@ export default class FontTailorPlugin extends Plugin {
 	private faces = new FaceSet();
 	readonly preview = new PreviewFonts();
 	private syncing: Promise<void> = Promise.resolve();
+	/** Download revision per family, moved on by each deletion (see saveDownloads). */
+	private downloadRevs = new Map<string, number>();
 	/** Windows that get the fonts: main, popouts, and the settings window while it shows this tab. */
 	private docs = new Set<Document>();
 	private local: Promise<FontInfo[]> | null = null;
@@ -218,7 +220,7 @@ export default class FontTailorPlugin extends Plugin {
 	 * files are written back.
 	 */
 	async deleteDownload(family: string): Promise<void> {
-		const done = await this.withNotice(deleteFamily(this.changes, this.app.vault.adapter, () => this.data.files, family, () => !this.downloadUsers(family).length));
+		const done = await this.withNotice(deleteFamily(this.changes, this.app.vault.adapter, () => this.data.files, family, () => !this.downloadUsers(family).length, this.downloadRevs));
 		if (!done) return;
 		this.estimates.clear();
 		this.onChange?.();
@@ -524,11 +526,12 @@ export default class FontTailorPlugin extends Plugin {
 			const tuples = [...new Set([...(have?.tuples ?? []), ...needed])];
 			const wanted = [...new Set([...(have?.scripts ?? []), ...scripts])];
 			if (have && tuples.length === have.tuples.length && wanted.length === have.scripts.length) continue;
+			const rev = revision(this.downloadRevs, family);
 			const progress = new Notice(`Downloading ${family}…`, 0);
 			try {
 				const blocks = (await fetchBlocks(family, tuples)).filter((b) => keepsBlock(b.label, wanted));
 				const { faces, written, madeFolder } = await downloadBlocks(this.app.vault.adapter, this.fontsDir, family, blocks);
-				got.set(family, { files: { tuples, scripts: wanted, faces }, written, madeFolder });
+				got.set(family, { files: { tuples, scripts: wanted, faces }, written, madeFolder, rev });
 			} catch (e) {
 				console.error('Font Tailor: download failed', family, e);
 				new Notice(`Could not download ${family}. Check the connection. Font Tailor tries again on the next change or restart.`);
@@ -537,7 +540,7 @@ export default class FontTailorPlugin extends Plugin {
 			}
 		}
 		if (!got.size) return;
-		await this.withNotice(saveDownloads(this.changes, this.app.vault.adapter, () => this.data.files, got));
+		await this.withNotice(saveDownloads(this.changes, this.app.vault.adapter, () => this.data.files, got, this.downloadRevs));
 		this.applyFonts();
 		this.onChange?.();
 	}
