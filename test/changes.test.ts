@@ -265,8 +265,15 @@ function store(files: Record<string, string>, folders: string[] = []) {
 	const check = (op: string, p: string) => {
 		if (fail.has(`${op}:${p}`)) throw new Error(`${op} ${p} failed`);
 	};
+	const once = new Set<string>();
+	const skip = new Map<string, number>();
 	const late = (op: string, p: string) => {
-		if (fail.has(`late:${op}:${p}`)) throw new Error(`${op} ${p} failed late`);
+		const key = `late:${op}:${p}`;
+		if (!fail.has(key)) return;
+		const left = skip.get(key) ?? 0;
+		if (left > 0) return void skip.set(key, left - 1);
+		if (once.delete(key)) fail.delete(key);
+		throw new Error(`${op} ${p} failed late`);
 	};
 	const inside = (dir: string, p: string) => p.startsWith(`${dir}/`) && !p.slice(dir.length + 1).includes('/');
 	const fs: FolderStore = {
@@ -274,7 +281,7 @@ function store(files: Record<string, string>, folders: string[] = []) {
 		readBinary: async (p) => disk.get(p)!,
 		writeBinary: async (p, b) => {
 			check('write', p);
-			disk.set(p, fail.has(`late:write:${p}`) ? b.slice(0, 0) : b);
+			disk.set(p, fail.has(`late:write:${p}`) && !skip.get(`late:write:${p}`) ? b.slice(0, 0) : b);
 			late('write', p);
 		},
 		remove: async (p) => {
@@ -299,6 +306,16 @@ function store(files: Record<string, string>, folders: string[] = []) {
 		text: (p: string) => new TextDecoder().decode(disk.get(p)),
 		failOn: (op: string, p: string, isLate = false) => fail.add(`${isLate ? 'late:' : ''}${op}:${p}`),
 		heal: () => fail.clear(),
+		/** Like `failOn(op, p, true)`, after the first `n` calls succeed. */
+		failLateAfter: (op: string, p: string, n: number) => {
+			fail.add(`late:${op}:${p}`);
+			skip.set(`late:${op}:${p}`, n);
+		},
+		/** Like `failOn(op, p, true)`, for one call only. */
+		failLateOnce: (op: string, p: string) => {
+			fail.add(`late:${op}:${p}`);
+			once.add(`late:${op}:${p}`);
+		},
 	};
 }
 
@@ -745,6 +762,35 @@ void test('import: when the save and writing the old settings back both fail, th
 });
 
 const bytesOf = (text: string) => async () => new TextEncoder().encode(text).buffer;
+
+void test('a download that overwrites a file the settings do not record puts its old bytes back when it fails', async () => {
+	const s = store({ 'f/Lora/a.woff2': 'old a', 'f/Lora/c.woff2': 'old c' }, ['f', 'f/Lora']);
+	const data: FlowData = { slots: {}, fonts: {}, files: {} };
+	const q = queue(data);
+	const d = fetchedDownload('f/Lora', ['f/Lora/a.woff2', 'f/Lora/b.woff2', 'f/Lora/c.woff2']);
+	const save = () => saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', d]]), new Map(), recorded(data));
+	// The save fails after all three writes: the new file goes, the overwritten ones get their old bytes.
+	q.failNext();
+	await assert.rejects(save(), (e) => !(e instanceof RollbackError) && /disk full/.test(String(e)));
+	assert.deepEqual(s.names(), ['f/Lora/a.woff2', 'f/Lora/c.woff2']);
+	assert.deepEqual([s.text('f/Lora/a.woff2'), s.text('f/Lora/c.woff2')], ['old a', 'old c']);
+	assert.deepEqual(s.dirs(), ['f', 'f/Lora']);
+	// A write over an existing file that fails after leaving a partial file: old bytes back too.
+	s.failLateOnce('write', 'f/Lora/c.woff2');
+	await assert.rejects(save(), /write f\/Lora\/c.woff2 failed late/);
+	assert.deepEqual([s.text('f/Lora/a.woff2'), s.text('f/Lora/c.woff2')], ['old a', 'old c']);
+	assert.deepEqual(s.names(), ['f/Lora/a.woff2', 'f/Lora/c.woff2']);
+	// Old bytes that cannot be written back: a RollbackError, and the other file is still restored.
+	s.heal();
+	// The download's write of a succeeds; writing its old bytes back fails.
+	s.failLateAfter('write', 'f/Lora/a.woff2', 1);
+	q.failNext();
+	const err = await save().catch((e: unknown) => e);
+	assert.ok(err instanceof RollbackError);
+	assert.match(String(err.cleanup[0]), /write f\/Lora\/a.woff2 failed late/);
+	assert.equal(s.text('f/Lora/c.woff2'), 'old c');
+	assert.deepEqual(data.files, {});
+});
 
 void test('a partial download write that cannot be removed is reported, and the next sync writes it again', async () => {
 	const s = store({}, []);

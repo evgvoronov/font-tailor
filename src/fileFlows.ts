@@ -3,7 +3,7 @@
 // calls the same functions with a fake one. A failed save puts files and folders back as they were.
 // No Obsidian imports.
 import { type Changes, type OnRollback, RollbackError } from './changes.ts';
-import { type FileStore, putBack, removeAll, removeFiles, writeFiles } from './files.ts';
+import { type FileStore, putBack, removeAll, removeFiles, restoreAll, writeFiles } from './files.ts';
 
 export interface FolderStore extends FileStore {
 	mkdir(path: string): Promise<void>;
@@ -167,19 +167,23 @@ export interface Download<F> {
  * the writes and the record. A download whose family was deleted after it started (its revision moved on) writes
  * nothing and is not recorded; the next sync starts over. Otherwise its files are written, except a file the
  * settings record that is on disk at that moment; a file they do not record is overwritten. If a write or the
- * save fails, the files written and the folders created are removed.
+ * save fails, files it created and the folders it created are removed, and files it overwrote get their old bytes back.
  */
 export function saveDownloads<D extends object, F>(changes: Changes<D>, store: FolderStore, files: () => Record<string, F>, got: Map<string, Download<F>>, revs: Revisions, recorded: (file: string) => boolean): Promise<void> {
 	return changes.run(async (_, onRollback) => {
 		for (const [family, d] of got) {
 			if (d.rev !== revision(revs, family)) continue;
 			await folderInChange(store, d.folder, onRollback);
-			// Every path a write started on, partial files included; registered after the folder, so it runs first.
-			const written: string[] = [];
-			onRollback(() => removeAll(store, written));
+			// Registered after the folder, so they run first. `created` holds every new path a write started on, partial files included.
+			const created: string[] = [];
+			const old = new Map<string, ArrayBuffer>();
+			onRollback(() => restoreAll(store, old));
+			onRollback(() => removeAll(store, created));
 			for (const [path, buf] of d.fetched) {
-				if (recorded(path) && (await store.exists(path))) continue;
-				written.push(path);
+				const exists = await store.exists(path);
+				if (exists && recorded(path)) continue;
+				if (exists) old.set(path, await store.readBinary(path));
+				else created.push(path);
 				await store.writeBinary(path, buf);
 			}
 			files()[family] = d.files;

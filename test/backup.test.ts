@@ -234,6 +234,10 @@ void test('a font from a device folder must be in a folder under Font sources he
 	}
 	// Windows paths, compared the way Windows does.
 	checkFontFiles(folder(['c:\\fonts\\Dev.ttf']), dev(['C:\\Fonts']), win);
+	// A file name that only starts with two dots is inside the folder.
+	checkFontFiles(folder(['/home/me/fonts/..Dev.ttf']), dev(['/home/me/fonts']), p);
+	checkFontFiles(folder(['C:\\Fonts\\..Dev.ttf']), dev(['C:\\Fonts']), win);
+	assert.throws(() => checkFontFiles(folder(['C:\\Fonts\\..\\Dev.ttf']), dev(['C:\\Fonts\\sub']), win), /not in a folder under Font sources/);
 	assert.throws(() => checkFontFiles(folder(['D:\\Fonts\\Dev.ttf']), dev(['C:\\Fonts']), win), /not in a folder under Font sources/);
 	// No folders, or no file system access (mobile): refused.
 	assert.throws(() => checkFontFiles(folder(['/home/me/fonts/Dev.ttf']), dev([]), p), /Font "Dev" uses/);

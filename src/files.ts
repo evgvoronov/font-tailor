@@ -53,6 +53,19 @@ export async function putBack(e: unknown, undo: () => Promise<void>): Promise<ne
 	throw e;
 }
 
+/** Writes every file it can, each on its own, and throws the first error after trying them all. For putting old bytes back: one failure does not undo the others. */
+export async function restoreAll(store: FileStore, files: Map<string, ArrayBuffer>): Promise<void> {
+	let first: Error | null = null;
+	for (const [path, data] of files) {
+		try {
+			await store.writeBinary(path, data);
+		} catch (e) {
+			first ??= e instanceof Error ? e : new Error(`Could not write "${path}".`);
+		}
+	}
+	if (first) throw first;
+}
+
 /** Removes every path it can (missing ones are skipped) and throws the first error after trying them all. */
 export async function removeAll(store: FileStore, paths: string[]): Promise<void> {
 	let first: Error | null = null;

@@ -221,7 +221,8 @@ export function checkFontFiles(backup: Backup, folders: FontFolders, path: PathF
 				}
 				const inside = device.some((dir) => {
 					const rel = path.relative(dir, real);
-					return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+					// Outside only when the first segment is "..": a name like "..font.ttf" is inside.
+					return !!rel && !/^\.\.(?:[\\/]|$)/.test(rel) && !path.isAbsolute(rel);
 				});
 				if (!inside) outside(family, file.path);
 			}
