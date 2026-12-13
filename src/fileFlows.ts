@@ -3,7 +3,7 @@
 // calls the same functions with a fake one. A failed save puts files and folders back as they were.
 // No Obsidian imports.
 import { type Changes, type OnRollback, RollbackError } from './changes.ts';
-import { type FileStore, putBack, removeAll, removeFiles, restoreAll, writeFiles } from './files.ts';
+import { type FileStore, putBack, removeAll, removeFiles, restoreAll, restoreMissing, writeFiles } from './files.ts';
 
 export interface FolderStore extends FileStore {
 	mkdir(path: string): Promise<void>;
@@ -110,7 +110,7 @@ export async function deleteFamily<D extends object, F extends { faces: { file: 
 		const entry = files()[family];
 		if (!entry || !canDelete()) return null;
 		const saved = await removeFiles(store, [...new Set(entry.faces.map((f) => f.file))]);
-		onRollback(() => writeFiles(store, saved));
+		onRollback(() => restoreMissing(store, saved));
 		delete files()[family];
 		revs.set(family, revision(revs, family) + 1);
 		return { entry, saved, live };

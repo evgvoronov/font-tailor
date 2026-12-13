@@ -21,7 +21,7 @@ async function writeExport(plugin: FontTailorPlugin): Promise<void> {
 	try {
 		// Waits for changes still in the queue, so the file holds what the settings will be, not a state a failing save rolls back.
 		// Also checked as Import checks it, Font sources included: never write a file Import would refuse.
-		const text = await exportText(() => plugin.idle(), () => plugin.data, () => plugin.sources, pathFns());
+		const text = await exportText(() => plugin.idle(), () => plugin.data, () => plugin.sources, pathFns(plugin.app));
 		// Any file or folder already at the name, ours or not, is left alone: the export takes the next free name.
 		for (let n = 2; ; n++) {
 			if (!vault.getAbstractFileByPath(path)) {
@@ -63,7 +63,7 @@ export function importSettings(plugin: FontTailorPlugin): void {
 			if (plugin.unloaded) return done();
 			backup = parseBackup(text);
 			// A quick answer before the question; checked again when the import runs.
-			checkFontFiles(backup, plugin.sources, pathFns());
+			checkFontFiles(backup, plugin.sources, pathFns(plugin.app));
 		} catch (e) {
 			fail(e);
 			return done();

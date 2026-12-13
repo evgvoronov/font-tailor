@@ -365,7 +365,7 @@ void test('Reset all counts a slot change that is still in the queue, and clears
 void test('import checks font files again when it runs, against Font sources changed in the meantime', async () => {
 	const data: FlowData = { slots: {}, fonts: {}, sources: { vaultFolders: ['fonts'], deviceFolders: ['/fonts'], systemFonts: true } };
 	const q = queue(data);
-	const p = { ...path.posix, realpath: (x: string) => x };
+	const p = { ...path.posix, realpath: (x: string) => x, vaultRoot: null };
 	const dev: Backup = { slots: { text: slot('Dev') }, fonts: { Dev: { ...lora, family: 'Dev', source: 'folder', files: [{ path: '/fonts/Dev.ttf', weight: 400, italic: false }] } } };
 	const vault: Backup = { slots: { text: slot('Mine') }, fonts: { Mine: { ...lora, family: 'Mine', source: 'vault', files: [{ path: 'fonts/Mine.ttf', weight: 400, italic: false }] } } };
 	q.hold();
@@ -400,6 +400,26 @@ void test('removeFiles reads all files first and writes back the ones removed wh
 	u.failOn('remove', 'b');
 	u.failOn('write', 'a');
 	assert.ok((await removeFiles(u.fs, ['a', 'b']).catch((e: unknown) => e)) instanceof RollbackError);
+	// The removal of b fails before removing it, and b cannot be written: b is left alone and a still comes back.
+	const v = store({ a: '1', b: '2' });
+	v.failOn('remove', 'b');
+	v.failOn('write', 'b');
+	// Nothing failed to come back, so the removal's own error comes back, not a RollbackError.
+	const err = await removeFiles(v.fs, ['a', 'b']).catch((e: unknown) => e);
+	assert.ok(err instanceof Error && !(err instanceof RollbackError) && /remove b failed/.test(err.message));
+	assert.deepEqual([v.text('a'), v.text('b')], ['1', '2']);
+});
+
+void test('deleting a font that cannot be saved: a file that cannot be written back does not take the others with it', async () => {
+	const s = store({ 'f/a.woff2': 'a', 'f/b.woff2': 'b' }, ['f']);
+	const data: FlowData = { slots: {}, fonts: {}, files: { Lora: family('f/a.woff2', 'f/b.woff2') } };
+	const q = queue(data);
+	q.failNext();
+	// The first file fails: the ones after it are still written back.
+	s.failOn('write', 'f/a.woff2');
+	assert.ok((await deleteFamily(q.changes, s.fs, () => data.files!, 'Lora', () => true, new Map()).catch((e: unknown) => e)) instanceof RollbackError);
+	assert.deepEqual(s.names(), ['f/b.woff2']);
+	assert.equal(s.text('f/b.woff2'), 'b');
 });
 
 void test('a file step that fails after its effect is still put back', async () => {

@@ -1,4 +1,4 @@
-import { App, Platform, normalizePath } from 'obsidian';
+import { App, FileSystemAdapter, Platform, normalizePath } from 'obsidian';
 import { FontMeta, Reader, SCRIPT_PROBES, readFontFile } from './fontfile';
 import type { PathFns } from './backup';
 import type { FontInfo, LocalFile, Source } from './slots';
@@ -80,13 +80,15 @@ export function nodeFs(): Node | null {
 }
 
 /** Path functions for the import check, or null without file system access. `native` resolves junctions and the real letter case on Windows. */
-export function pathFns(): PathFns {
+export function pathFns(app: App): PathFns {
 	const node = nodeFs();
 	if (!node) return null;
+	const adapter = app.vault.adapter;
 	return {
 		relative: (from, to) => node.path.relative(from, to),
 		isAbsolute: (p) => node.path.isAbsolute(p),
 		realpath: (p) => node.fs.realpathSync.native(p),
+		vaultRoot: adapter instanceof FileSystemAdapter ? adapter.getBasePath() : null,
 	};
 }
 

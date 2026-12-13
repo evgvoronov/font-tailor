@@ -309,7 +309,7 @@ export default class FontTailorPlugin extends Plugin {
 	 */
 	async restore(backup: Backup, name: string): Promise<void> {
 		// Checked again in the change: Font sources may have changed since the file was read. The caller shows the failure notice.
-		const { prev, live } = await this.reportCleanup(runImport(this.changes, () => this.data, backup, () => this.sources, pathFns()));
+		const { prev, live } = await this.reportCleanup(runImport(this.changes, () => this.data, backup, () => this.sources, pathFns(this.app)));
 		this.local = null;
 		this.applied();
 		this.offerUndo(`Imported settings from ${name}`, prev, live);

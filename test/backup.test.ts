@@ -223,8 +223,8 @@ void test('Font sources are not exported, and sources in an older file are ignor
 
 void test('a font from a device folder must be in a folder under Font sources here', () => {
 	// realpath as identity: the lexical part of the check.
-	const p = { ...path.posix, realpath: (x: string) => x };
-	const win = { ...path.win32, realpath: (x: string) => x };
+	const p = { ...path.posix, realpath: (x: string) => x, vaultRoot: null };
+	const win = { ...path.win32, realpath: (x: string) => x, vaultRoot: null };
 	const dev = (deviceFolders: string[]) => ({ vaultFolders: [], deviceFolders });
 	const folder = (files: string[]) => parseBackup(serializeBackup({ slots: { text: { family: 'Dev', weight: 400, italic: false } }, fonts: { Dev: { ...mine, family: 'Dev', source: 'folder', origin: '/home/me/fonts', files: files.map((f) => ({ path: f, weight: 400, italic: false })) } } }));
 	checkFontFiles(folder(['/home/me/fonts/Dev.ttf', '/home/me/fonts/sub/Dev-Bold.ttf']), dev(['/home/me/fonts']), p);
@@ -274,7 +274,7 @@ void test('a device font reached through a symlink or junction out of the folder
 		fs.writeFileSync(path.join(outside, 'secret.ttf'), 'x');
 		// 'junction' on Windows needs no admin rights; elsewhere it is a plain directory symlink.
 		fs.symlinkSync(outside, path.join(allowed, 'link'), 'junction');
-		const real = { relative: (a: string, b: string) => path.relative(a, b), isAbsolute: (x: string) => path.isAbsolute(x), realpath: (x: string) => fs.realpathSync.native(x) };
+		const real = { relative: (a: string, b: string) => path.relative(a, b), isAbsolute: (x: string) => path.isAbsolute(x), realpath: (x: string) => fs.realpathSync.native(x), vaultRoot: null };
 		const font = (file: string) => ({ slots: {}, fonts: { Dev: { ...mine, family: 'Dev', source: 'folder' as const, files: [{ path: file, weight: 400, italic: false }] } } });
 		const folders = { vaultFolders: [], deviceFolders: [allowed] };
 		checkFontFiles(font(path.join(allowed, 'ok.ttf')), folders, real);
@@ -282,6 +282,35 @@ void test('a device font reached through a symlink or junction out of the folder
 		assert.throws(() => checkFontFiles(font(path.join(allowed, 'missing.ttf')), folders, real), /which is not on this device/);
 		// A Font sources folder that is itself a link is resolved too.
 		checkFontFiles(font(path.join(outside, 'secret.ttf')), { vaultFolders: [], deviceFolders: [path.join(allowed, 'link')] }, real);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+void test('a vault font reached through a symlink or junction out of its vault folder is refused', () => {
+	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ft-')));
+	try {
+		const vaultRoot = path.join(root, 'vault');
+		const outside = path.join(root, 'outside');
+		fs.mkdirSync(path.join(vaultRoot, 'fonts', 'sub'), { recursive: true });
+		fs.mkdirSync(outside);
+		fs.writeFileSync(path.join(vaultRoot, 'fonts', 'sub', 'ok.ttf'), 'x');
+		fs.writeFileSync(path.join(outside, 'secret.ttf'), 'x');
+		fs.symlinkSync(outside, path.join(vaultRoot, 'fonts', 'link'), 'junction');
+		const real = { relative: (a: string, b: string) => path.relative(a, b), isAbsolute: (x: string) => path.isAbsolute(x), realpath: (x: string) => fs.realpathSync.native(x), vaultRoot };
+		const at = (p: string) => ({ slots: {}, fonts: { Mine: { ...mine, files: [{ path: p, weight: 400, italic: false }] } } });
+		const folders = { vaultFolders: ['fonts'], deviceFolders: [] };
+		checkFontFiles(at('fonts/sub/ok.ttf'), folders, real);
+		// A file not there yet counts where its folders lead.
+		checkFontFiles(at('fonts/sub/new/later.ttf'), folders, real);
+		checkFontFiles(at('fonts/sub/ok.ttf'), { vaultFolders: ['fonts', 'gone'], deviceFolders: [] }, real);
+		for (const bad of ['fonts/link/secret.ttf', 'fonts/link/missing.ttf', 'fonts/link/deeper/missing.ttf']) {
+			assert.throws(() => checkFontFiles(at(bad), folders, real), /not in a folder under Font sources/, bad);
+		}
+		// Without file system access (mobile), only the lexical check runs.
+		checkFontFiles(at('fonts/link/secret.ttf'), folders, null);
+		// A Font sources folder that is itself a link is resolved too.
+		checkFontFiles(at('fonts/link/secret.ttf'), { vaultFolders: ['fonts/link'], deviceFolders: [] }, real);
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}

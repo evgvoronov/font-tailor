@@ -10,8 +10,8 @@ export interface FileStore {
 }
 
 /**
- * Reads every file first, then removes them. If a removal fails, the files already removed are written
- * back and the error is rethrown. Returns the bytes of the removed files; files already missing are skipped.
+ * Reads every file first, then removes them. If a removal fails, the files it may have removed and that are
+ * now missing are written back, and the error is rethrown. Returns the bytes of the removed files; files already missing are skipped.
  */
 export async function removeFiles(store: FileStore, paths: string[]): Promise<Map<string, ArrayBuffer>> {
 	const saved = new Map<string, ArrayBuffer>();
@@ -24,7 +24,7 @@ export async function removeFiles(store: FileStore, paths: string[]): Promise<Ma
 			await store.remove(path);
 		}
 	} catch (e) {
-		await putBack(e, () => writeFiles(store, new Map(removed.map((p) => [p, saved.get(p)!]))));
+		await putBack(e, () => restoreMissing(store, new Map(removed.map((p) => [p, saved.get(p)!]))));
 	}
 	return saved;
 }
@@ -59,6 +59,22 @@ export async function restoreAll(store: FileStore, files: Map<string, ArrayBuffe
 	for (const [path, data] of files) {
 		try {
 			await store.writeBinary(path, data);
+		} catch (e) {
+			first ??= e instanceof Error ? e : new Error(`Could not write "${path}".`);
+		}
+	}
+	if (first) throw first;
+}
+
+/**
+ * Writes back each file that is missing, each on its own, and throws the first error after trying them all.
+ * For undoing removals: a file still there is left alone, and a failed write never removes the files restored.
+ */
+export async function restoreMissing(store: FileStore, files: Map<string, ArrayBuffer>): Promise<void> {
+	let first: Error | null = null;
+	for (const [path, data] of files) {
+		try {
+			if (!(await store.exists(path))) await store.writeBinary(path, data);
 		} catch (e) {
 			first ??= e instanceof Error ? e : new Error(`Could not write "${path}".`);
 		}

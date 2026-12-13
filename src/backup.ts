@@ -180,7 +180,8 @@ function familyName(v: unknown, at: string): string {
  * Node's path functions, plus `realpath`, which resolves symlinks and junctions (and on Windows the real
  * letter case) and throws for a missing file. Null on mobile, where there is no file system access.
  */
-export type PathFns = { relative(from: string, to: string): string; isAbsolute(p: string): boolean; realpath(p: string): string } | null;
+/** `vaultRoot` is the vault folder on disk, or null when the vault is not a plain folder there. */
+export type PathFns = { relative(from: string, to: string): string; isAbsolute(p: string): boolean; realpath(p: string): string; vaultRoot: string | null } | null;
 
 /** The Font sources folders the import checks against: vault folders relative to the vault root, device folders absolute. */
 export interface FontFolders {
@@ -190,7 +191,8 @@ export interface FontFolders {
 
 /**
  * Refuses a backup with a font whose files are outside the folders in Font sources here, so a settings file
- * cannot make the plugin read other files. A vault font must be inside one of the vault folders. A device-folder
+ * cannot make the plugin read other files. A vault font must be inside one of the vault folders; on desktop also
+ * with symlinks and junctions resolved, even when the file itself does not exist yet. A device-folder
  * font must exist and, with symlinks and junctions resolved, be inside one of the device folders. Without file
  * system access (mobile), any font that lives only on a device, from a folder or installed, is refused.
  */
@@ -204,13 +206,20 @@ export function checkFontFiles(backup: Backup, folders: FontFolders, path: PathF
 			return [];
 		}
 	}) : [];
+	// Canonical vault folders: only on desktop, where a folder inside the vault can link out of it.
+	const root = path?.vaultRoot;
+	const vaultReal = path && root ? vault.map((dir) => canonical(path, root, dir)) : [];
 	const outside = (family: string, file: string): never => fail(`Font "${family}" uses "${file}", which is not in a folder under Font sources on this device. Add its folder there first.`);
 	for (const [family, info] of Object.entries(backup.fonts)) {
 		if (!path && info.source === 'system') fail(`Font "${family}" is installed on another device. This device cannot use installed fonts.`);
 		for (const file of info.files ?? []) {
 			if (info.source === 'vault') {
 				const parts = vaultParts(file.path);
-				if (!parts || !vault.some((dir) => parts.length > dir.length && dir.every((d, i) => d === parts[i]))) outside(family, file.path);
+				if (!parts || !vault.some((dir) => parts.length > dir.length && dir.every((d, i) => d === parts[i]))) return outside(family, file.path);
+				if (path && root) {
+					const real = canonical(path, root, parts);
+					if (!vaultReal.some((dir) => within(path, dir, real))) outside(family, file.path);
+				}
 			} else if (info.source === 'folder') {
 				if (!path) return outside(family, file.path);
 				let real: string;
@@ -219,15 +228,32 @@ export function checkFontFiles(backup: Backup, folders: FontFolders, path: PathF
 				} catch {
 					fail(`Font "${family}" uses "${file.path}", which is not on this device.`);
 				}
-				const inside = device.some((dir) => {
-					const rel = path.relative(dir, real);
-					// Outside only when the first segment is "..": a name like "..font.ttf" is inside.
-					return !!rel && !/^\.\.(?:[\\/]|$)/.test(rel) && !path.isAbsolute(rel);
-				});
-				if (!inside) outside(family, file.path);
+				if (!device.some((dir) => within(path, dir, real))) outside(family, file.path);
 			}
 		}
 	}
+}
+
+/** True when `file` is below `dir`, both canonical. Outside only when the first segment is "..": a name like "..font.ttf" is inside. */
+function within(path: NonNullable<PathFns>, dir: string, file: string): boolean {
+	const rel = path.relative(dir, file);
+	return !!rel && !/^\.\.(?:[\\/]|$)/.test(rel) && !path.isAbsolute(rel);
+}
+
+/**
+ * A vault path on disk with symlinks and junctions resolved: the deepest part that exists is resolved and the
+ * missing rest appended, so a file that is not there yet still counts where its folders lead.
+ */
+function canonical(path: NonNullable<PathFns>, root: string, parts: string[]): string {
+	for (let n = parts.length; n >= 0; n--) {
+		try {
+			return [path.realpath([root, ...parts.slice(0, n)].join('/')), ...parts.slice(n)].join('/');
+		} catch {
+			// This part does not exist: try its parent.
+		}
+	}
+	// The vault root itself is unreadable: nothing can be inside it.
+	return '';
 }
 
 /** A vault path as its folder names, with "." and ".." resolved; null when it leaves the vault root. */
