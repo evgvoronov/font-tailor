@@ -169,10 +169,12 @@ export type PathFns = { relative(from: string, to: string): string; isAbsolute(p
 
 /**
  * Refuses a backup with a device-folder font whose files are outside the folders in Font sources on this device,
- * so a settings file cannot make the plugin read other files from disk.
+ * so a settings file cannot make the plugin read other files from disk. Without file system access (mobile),
+ * any font that lives only on a device, from a folder or installed, is refused.
  */
 export function checkDeviceFiles(backup: Backup, deviceFolders: string[], path: PathFns): void {
 	for (const [family, info] of Object.entries(backup.fonts)) {
+		if (!path && info.source === 'system') fail(`Font "${family}" is installed on another device. This device cannot use installed fonts.`);
 		if (info.source !== 'folder') continue;
 		for (const file of info.files ?? []) {
 			const inside = !!path && deviceFolders.some((dir) => {
@@ -182,6 +184,17 @@ export function checkDeviceFiles(backup: Backup, deviceFolders: string[], path: 
 			if (!inside) fail(`Font "${family}" uses "${file.path}", which is not in a folder under Font sources on this device. Add its folder there first.`);
 		}
 	}
+}
+
+/**
+ * Checks the backup against the Font sources as they are now, then applies it; returns the snapshot for Undo.
+ * Run inside the queued change, so a Font sources change queued before the import is already in place.
+ */
+export function importBackup(data: Backup, backup: Backup, deviceFolders: string[], path: PathFns): Backup {
+	checkDeviceFiles(backup, deviceFolders, path);
+	const prev = takeSnapshot(data);
+	applyBackup(data, backup);
+	return prev;
 }
 
 /** What the two toggles show: Match x-height is on unless turned off, Override theme fonts is off unless turned on. */

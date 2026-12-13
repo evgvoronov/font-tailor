@@ -1,0 +1,65 @@
+// File steps that can be put back, for changes that touch files as well as the settings.
+// No Obsidian imports: the vault adapter fits this shape, and the test passes a fake one.
+import { RollbackError } from './changes.ts';
+
+export interface FileStore {
+	exists(path: string): Promise<boolean>;
+	readBinary(path: string): Promise<ArrayBuffer>;
+	writeBinary(path: string, data: ArrayBuffer): Promise<void>;
+	remove(path: string): Promise<void>;
+}
+
+/**
+ * Reads every file first, then removes them. If a removal fails, the files already removed are written
+ * back and the error is rethrown. Returns the bytes of the removed files; files already missing are skipped.
+ */
+export async function removeFiles(store: FileStore, paths: string[]): Promise<Map<string, ArrayBuffer>> {
+	const saved = new Map<string, ArrayBuffer>();
+	for (const path of paths) if (await store.exists(path)) saved.set(path, await store.readBinary(path));
+	const removed: string[] = [];
+	try {
+		for (const path of saved.keys()) {
+			await store.remove(path);
+			removed.push(path);
+		}
+	} catch (e) {
+		await putBack(e, () => writeFiles(store, new Map(removed.map((p) => [p, saved.get(p)!]))));
+	}
+	return saved;
+}
+
+/** Writes the files; on a failure, removes the ones this call wrote, then rethrows. */
+export async function writeFiles(store: FileStore, files: Map<string, ArrayBuffer>): Promise<void> {
+	const written: string[] = [];
+	try {
+		for (const [path, data] of files) {
+			await store.writeBinary(path, data);
+			written.push(path);
+		}
+	} catch (e) {
+		await putBack(e, () => removeAll(store, written));
+	}
+}
+
+/** Runs `undo` after `e` failed a step, then throws `e`, or a RollbackError if `undo` failed too. */
+async function putBack(e: unknown, undo: () => Promise<void>): Promise<never> {
+	try {
+		await undo();
+	} catch (err) {
+		throw new RollbackError(e, [err]);
+	}
+	throw e;
+}
+
+/** Removes every path it can and throws the first error after trying them all. */
+export async function removeAll(store: FileStore, paths: string[]): Promise<void> {
+	let first: Error | null = null;
+	for (const path of paths) {
+		try {
+			await store.remove(path);
+		} catch (e) {
+			first ??= e instanceof Error ? e : new Error(`Could not remove "${path}".`);
+		}
+	}
+	if (first) throw first;
+}

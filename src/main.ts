@@ -1,7 +1,8 @@
 import { Modal, Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss, fontStack } from './apply';
-import { Backup, applyBackup, restoreSnapshot, takeSnapshot } from './backup';
-import { Changes } from './changes';
+import { Backup, importBackup, restoreSnapshot, takeSnapshot } from './backup';
+import { Changes, OnRollback, RollbackError } from './changes';
+import { removeAll, removeFiles, writeFiles } from './files';
 import { exportSettings, importSettings } from './backupUi';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
@@ -189,11 +190,16 @@ export default class FontTailorPlugin extends Plugin {
 				new Notice(`Skipped ${file.name}: ${e instanceof Error ? e.message : String(e)}`);
 			}
 		}
-		await this.change(() => {
+		// One change for the list of imported files and the import folder in Font sources; if it cannot be saved, the files written above go too.
+		await this.change((_, onRollback) => {
+			onRollback(() => removeAll(adapter, added));
 			this.data.imported = [...(this.data.imported ?? []), ...added];
-		}, { retire: false });
-		if (!this.sources.vaultFolders.includes(IMPORT_FOLDER)) await this.setSources({ ...this.sources, vaultFolders: [...this.sources.vaultFolders, IMPORT_FOLDER] });
-		else await this.getLocalFonts(true);
+			if (!this.sources.vaultFolders.includes(IMPORT_FOLDER)) {
+				this.data.sources = { ...this.sources, vaultFolders: [...this.sources.vaultFolders, IMPORT_FOLDER] };
+				this.local = null;
+			}
+		});
+		await this.getLocalFonts(true);
 		this.onChange?.();
 		return added.length;
 	}
@@ -219,19 +225,16 @@ export default class FontTailorPlugin extends Plugin {
 
 	/**
 	 * Deletes a downloaded Google family that no slot uses. The bytes stay in memory for the Undo in the
-	 * notice; files already missing are only dropped from the list.
+	 * notice; files already missing are only dropped from the list. If the deletion cannot be saved, the
+	 * files are written back.
 	 */
 	async deleteDownload(family: string): Promise<void> {
 		const adapter = this.app.vault.adapter;
-		const done = await this.change(async (live) => {
+		const done = await this.change(async (live, onRollback) => {
 			const files = this.data.files[family];
 			if (!files || this.downloadUsers(family).length) return null;
-			const saved = new Map<string, ArrayBuffer>();
-			for (const file of new Set(files.faces.map((f) => f.file))) {
-				if (!(await adapter.exists(file))) continue;
-				saved.set(file, await adapter.readBinary(file));
-				await adapter.remove(file);
-			}
+			const saved = await removeFiles(adapter, [...new Set(files.faces.map((f) => f.file))]);
+			onRollback(() => writeFiles(adapter, saved));
 			delete this.data.files[family];
 			this.estimates.clear();
 			return { files, saved, live };
@@ -246,9 +249,11 @@ export default class FontTailorPlugin extends Plugin {
 		} catch (e) {
 			console.error('Font Tailor: remove folder', folder, e);
 		}
-		this.notifyUndo(`Deleted ${family}`, live, async () => {
+		this.notifyUndo(`Deleted ${family}`, live, async (onRollback) => {
 			if (folder && !(await adapter.exists(folder))) await adapter.mkdir(folder);
-			for (const [file, buf] of saved) await adapter.writeBinary(file, buf);
+			await writeFiles(adapter, saved);
+			// If the Undo cannot be saved, the font stays deleted on disk too.
+			onRollback(() => removeAll(adapter, [...saved.keys()]));
 			this.data.files[family] = files;
 			this.estimates.clear();
 		}, () => this.onChange?.());
@@ -332,8 +337,8 @@ export default class FontTailorPlugin extends Plugin {
 	 */
 	async restore(backup: Backup, name: string): Promise<void> {
 		const { prev, live } = await this.changes.run((live) => {
-			const prev = takeSnapshot(this.data);
-			applyBackup(this.data, backup);
+			// Checked again here: Font sources may have changed since the file was read.
+			const prev = importBackup(this.data, backup, this.sources.deviceFolders, nodeFs()?.path ?? null);
 			return { prev, live };
 		});
 		this.local = null;
@@ -343,12 +348,13 @@ export default class FontTailorPlugin extends Plugin {
 
 	/**
 	 * Runs a change through the queue. If it cannot be saved, the data in memory is already back to its
-	 * state before the change (so it matches data.json); this says so and redraws, then rethrows.
+	 * state before the change (so it matches data.json) and its file steps are put back; this says so and redraws, then rethrows.
 	 */
-	private change<T>(mutate: (live: () => boolean) => T | Promise<T>, opts?: { retire?: boolean }): Promise<T> {
+	private change<T>(mutate: (live: () => boolean, onRollback: OnRollback) => T | Promise<T>, opts?: { retire?: boolean }): Promise<T> {
 		return this.changes.run(mutate, opts).catch((e: unknown) => {
 			console.error('Font Tailor: save', e);
-			new Notice(`Could not save settings. ${e instanceof Error ? e.message : String(e)} Nothing was changed.`, 10000);
+			new Notice(`Could not save settings. ${e instanceof Error ? e.message : String(e)}${e instanceof RollbackError ? '' : ' Nothing was changed.'}`, 10000);
+			cleanupNotice(e);
 			this.onChange?.();
 			throw e;
 		});
@@ -373,7 +379,7 @@ export default class FontTailorPlugin extends Plugin {
 	 * started (slots, import, reset, languages, toggles, sources, deleted font), Undo does nothing. The Undo
 	 * runs `restore` as a change of its own, then `after`.
 	 */
-	private notifyUndo(message: string, live: () => boolean, restore: () => void | Promise<void>, after: () => void): void {
+	private notifyUndo(message: string, live: () => boolean, restore: (onRollback: OnRollback) => void | Promise<void>, after: () => void): void {
 		// A later change started while this one was saving: there is nothing left to undo.
 		if (!live()) {
 			new Notice(message);
@@ -383,8 +389,14 @@ export default class FontTailorPlugin extends Plugin {
 			this.changes.undoIfLive(live, restore)?.then(after, (e) => {
 				console.error('Font Tailor: undo', e);
 				new Notice(`Could not undo. ${e instanceof Error ? e.message : String(e)}`);
+				cleanupNotice(e);
 			});
 		});
+	}
+
+	/** Resolves once every change started so far has finished. */
+	idle(): Promise<void> {
+		return this.changes.idle();
 	}
 
 	async setScripts(ids: string[]): Promise<void> {
@@ -556,6 +568,13 @@ export default class FontTailorPlugin extends Plugin {
 		this.applyFonts();
 		this.onChange?.();
 	}
+}
+
+/** A separate notice when a failed change also could not put its files back, so the user knows the vault differs from the settings. */
+function cleanupNotice(e: unknown): void {
+	if (!(e instanceof RollbackError)) return;
+	const why = e.cleanup.map((x) => (x instanceof Error ? x.message : String(x))).join('; ');
+	new Notice(`Some font files could not be put back as they were: ${why}`, 0);
 }
 
 /** A notice with an Undo button. */

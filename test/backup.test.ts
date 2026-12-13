@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
 import { BACKUP_FORMAT, BACKUP_PREFIX, BACKUP_VERSION, type Backup, applyBackup, checkDeviceFiles, collectBackup, importCandidates, exportFileName, parseBackup, restoreSnapshot, serializeBackup, takeSnapshot, toggleValues } from '../src/backup.ts';
-import { LatestUndo, OneAtATime, overrideCount, resetQuestion } from '../src/confirm.ts';
+import { LatestUndo, OneAtATime, overrideCount, overridesText } from '../src/confirm.ts';
 
 const lora = { family: 'Lora', category: 'serif', subsets: ['latin', 'cyrillic'], weights: [400, 700], italics: [400] };
 const mine = { family: 'Mine', category: 'sans-serif', subsets: ['latin'], weights: [400], italics: [], source: 'vault' as const, origin: 'fonts', files: [{ path: 'fonts/Mine.ttf', weight: 400, italic: false }] };
@@ -141,12 +141,11 @@ void test('unknown fields are ignored and not stored', () => {
 
 void test('Reset all counts the slots it clears and asks only when there are some', () => {
 	assert.equal(overrideCount(sample().slots), 3);
-	assert.equal(resetQuestion(sample().slots), 'Reset 3 overrides?');
-	assert.equal(resetQuestion({ h1: { family: 'Lora', weight: 700, italic: false } }), 'Reset 1 override?');
+	assert.equal(overridesText(3), '3 overrides');
+	assert.equal(overridesText(1), '1 override');
 	assert.equal(overrideCount({}), 0);
-	assert.equal(resetQuestion({}), null);
 	// A key left without a value is not an override.
-	assert.equal(resetQuestion({ text: undefined }), null);
+	assert.equal(overrideCount({ text: undefined }), 0);
 });
 
 void test('Undo of an import puts back the exact snapshot, font info included', () => {
@@ -234,6 +233,8 @@ void test('a font from a device folder must be in a folder under Font sources he
 	// No folders, or no file system access (mobile): refused.
 	assert.throws(() => checkDeviceFiles(folder(['/home/me/fonts/Dev.ttf']), [], p), /Font "Dev" uses/);
 	assert.throws(() => checkDeviceFiles(folder(['/home/me/fonts/Dev.ttf']), ['/home/me/fonts'], null), /Font "Dev" uses/);
+	// Without file system access (mobile), an installed font from another device is refused too.
+	assert.throws(() => checkDeviceFiles({ slots: {}, fonts: { Sys: { ...lora, family: 'Sys', source: 'system' } } }, [], null), /Font "Sys" is installed on another device/);
 	// Vault, Google and installed fonts are not read from device folders, so they pass.
 	checkDeviceFiles(sample(), [], null);
 	checkDeviceFiles({ slots: {}, fonts: { Sys: { ...lora, family: 'Sys', source: 'system', files: [{ path: '/etc/passwd', weight: 400, italic: false }] } } }, [], p);

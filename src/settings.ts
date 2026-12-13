@@ -2,7 +2,7 @@ import { App, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, S
 import { fontCss } from './apply';
 import { toggleValues } from './backup';
 import { exportSettings, importSettings } from './backupUi';
-import { overrideCount, overridesText, resetQuestion } from './confirm';
+import { clearSlots, overrideCount, overridesText, slotsToReset, userChanges } from './confirm';
 import { ConfirmModal, destructive } from './confirmModal';
 import type FontTailorPlugin from './main';
 import { DownloadsSection } from './downloads';
@@ -27,6 +27,10 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	private resetModal: ConfirmModal | null = null;
 	private matchToggle: ToggleComponent | null = null;
 	private forceToggle: ToggleComponent | null = null;
+	// Every click goes to the queue; only render()'s own setValue is ignored.
+	private matchClicks = userChanges<boolean>((v) => void this.plugin.setMatchXHeight(v));
+	private forceClicks = userChanges<boolean>((v) => void this.plugin.setForceFonts(v));
+	private askingReset = false;
 
 	constructor(app: App, private plugin: FontTailorPlugin) {
 		super(app, plugin);
@@ -90,10 +94,7 @@ export class FontTailorSettingTab extends PluginSettingTab {
 			.setDesc('When italic, bold or inline code use another font than the text, scale it to the height of the text\'s lowercase letters.')
 			.addToggle((t) => {
 				this.matchToggle = t;
-				// Ignores the echo of render()'s setValue.
-				t.onChange((v) => {
-					if (v !== toggleValues(this.plugin.data).matchXHeight) void this.plugin.setMatchXHeight(v);
-				});
+				t.onChange(this.matchClicks.onChange);
 			});
 		// The settings window can be a separate window, so check the one this tab is in.
 		if (!sizeAdjustSupported((el.win as Window & { CSS?: typeof CSS }).CSS)) {
@@ -105,26 +106,11 @@ export class FontTailorSettingTab extends PluginSettingTab {
 			.setDesc('Turn on when your theme ignores the fonts set here. Your fonts then also win over CSS snippets.')
 			.addToggle((t) => {
 				this.forceToggle = t;
-				t.onChange((v) => {
-					if (v !== toggleValues(this.plugin.data).forceFonts) void this.plugin.setForceFonts(v);
-				});
+				t.onChange(this.forceClicks.onChange);
 			});
 		this.slotsEl = left.createDiv();
 		this.resetAll = new Setting(left).setName('Reset all overrides').addButton((b) =>
-			destructive(b).setButtonText('Reset all').onClick(() => {
-				const question = resetQuestion(this.plugin.data.slots);
-				// A second click before the dialog shows must not open another one.
-				if (!question || (this.resetModal && !this.resetModal.closed)) return;
-				this.resetModal = new ConfirmModal(this.app, this.plugin.modals, 'Reset all overrides', question, 'Reset', () => {
-					// Counted again: the slots may have changed while the dialog was open.
-					const n = overrideCount(this.plugin.data.slots);
-					if (!n) return;
-					void this.plugin.changeSlots((s) => {
-						for (const k of Object.keys(s) as SlotId[]) delete s[k];
-					}, `Reset ${overridesText(n)}`);
-				});
-				this.resetModal.open();
-			}),
+			destructive(b).setButtonText('Reset all').onClick(() => void this.askReset()),
 		);
 		new Setting(left)
 			.setName('Back up settings')
@@ -156,11 +142,33 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		this.render();
 	}
 
+	/** Asks before Reset all. The question counts the slots once queued changes have applied, and Reset clears exactly those. */
+	private async askReset(): Promise<void> {
+		// A second click before the dialog shows must not open another one.
+		if (this.askingReset || (this.resetModal && !this.resetModal.closed)) return;
+		this.askingReset = true;
+		try {
+			const keys = await slotsToReset(() => this.plugin.idle(), () => this.plugin.data.slots);
+			if (!keys.length || this.plugin.unloaded) return;
+			const what = overridesText(keys.length);
+			this.resetModal = new ConfirmModal(this.app, this.plugin.modals, 'Reset all overrides', `Reset ${what}?`, 'Reset', () => {
+				void this.plugin.changeSlots((s) => clearSlots(s, keys), `Reset ${what}`);
+			});
+			this.resetModal.open();
+		} finally {
+			this.askingReset = false;
+		}
+	}
+
 	private render(): void {
-		// Import and Undo change the toggles' settings too.
+		// Import and Undo change the toggles' settings too. Set quietly: these are not clicks.
 		const want = toggleValues(this.plugin.data);
-		if (this.matchToggle && this.matchToggle.getValue() !== want.matchXHeight) this.matchToggle.setValue(want.matchXHeight);
-		if (this.forceToggle && this.forceToggle.getValue() !== want.forceFonts) this.forceToggle.setValue(want.forceFonts);
+		if (this.matchToggle && this.matchToggle.getValue() !== want.matchXHeight) this.matchClicks.quietly(() => {
+			this.matchToggle?.setValue(want.matchXHeight);
+		});
+		if (this.forceToggle && this.forceToggle.getValue() !== want.forceFonts) this.forceClicks.quietly(() => {
+			this.forceToggle?.setValue(want.forceFonts);
+		});
 		this.renderLanguages();
 		this.renderSlots();
 		this.downloads?.render();

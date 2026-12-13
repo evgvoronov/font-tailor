@@ -108,7 +108,8 @@ export class SourcesModal extends Modal {
 
 	private async import(files: File[]): Promise<void> {
 		if (!files.length) return;
-		const n = await this.plugin.importFiles(files);
+		// A failed save has already said so in a notice.
+		const n = await this.plugin.importFiles(files).catch(() => 0);
 		if (n) new Notice(`Imported ${n} font file${n === 1 ? '' : 's'} into "${IMPORT_FOLDER}/".`);
 		await this.render();
 	}
