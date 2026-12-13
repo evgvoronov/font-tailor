@@ -62,6 +62,12 @@ export function exportFileName(d: Date, n = 1): string {
 	return `${BACKUP_PREFIX}${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}${n > 1 ? `-${n}` : ''}.json`;
 }
 
+/** The export text, taken once every change started before it has finished (saved or rolled back). */
+export async function exportText(idle: () => Promise<void>, data: () => Backup): Promise<string> {
+	await idle();
+	return serializeBackup(data());
+}
+
 export function serializeBackup(data: Backup): string {
 	return JSON.stringify({ format: BACKUP_FORMAT, version: BACKUP_VERSION, settings: collectBackup(data) }, null, '\t') + '\n';
 }
@@ -164,34 +170,76 @@ function familyName(v: unknown, at: string): string {
 	return family;
 }
 
-/** Path functions of Node's `path` module; null on mobile, where there is no file system access. */
-export type PathFns = { relative(from: string, to: string): string; isAbsolute(p: string): boolean } | null;
+/**
+ * Node's path functions, plus `realpath`, which resolves symlinks and junctions (and on Windows the real
+ * letter case) and throws for a missing file. Null on mobile, where there is no file system access.
+ */
+export type PathFns = { relative(from: string, to: string): string; isAbsolute(p: string): boolean; realpath(p: string): string } | null;
+
+/** The Font sources folders the import checks against: vault folders relative to the vault root, device folders absolute. */
+export interface FontFolders {
+	vaultFolders: string[];
+	deviceFolders: string[];
+}
 
 /**
- * Refuses a backup with a device-folder font whose files are outside the folders in Font sources on this device,
- * so a settings file cannot make the plugin read other files from disk. Without file system access (mobile),
- * any font that lives only on a device, from a folder or installed, is refused.
+ * Refuses a backup with a font whose files are outside the folders in Font sources here, so a settings file
+ * cannot make the plugin read other files. A vault font must be inside one of the vault folders. A device-folder
+ * font must exist and, with symlinks and junctions resolved, be inside one of the device folders. Without file
+ * system access (mobile), any font that lives only on a device, from a folder or installed, is refused.
  */
-export function checkDeviceFiles(backup: Backup, deviceFolders: string[], path: PathFns): void {
+export function checkFontFiles(backup: Backup, folders: FontFolders, path: PathFns): void {
+	const vault = folders.vaultFolders.map(vaultParts).filter((p): p is string[] => !!p?.length);
+	// Folders that do not exist on this device cannot hold a file.
+	const device = path ? folders.deviceFolders.flatMap((dir) => {
+		try {
+			return [path.realpath(dir)];
+		} catch {
+			return [];
+		}
+	}) : [];
+	const outside = (family: string, file: string): never => fail(`Font "${family}" uses "${file}", which is not in a folder under Font sources on this device. Add its folder there first.`);
 	for (const [family, info] of Object.entries(backup.fonts)) {
 		if (!path && info.source === 'system') fail(`Font "${family}" is installed on another device. This device cannot use installed fonts.`);
-		if (info.source !== 'folder') continue;
 		for (const file of info.files ?? []) {
-			const inside = !!path && deviceFolders.some((dir) => {
-				const rel = path.relative(dir, file.path);
-				return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
-			});
-			if (!inside) fail(`Font "${family}" uses "${file.path}", which is not in a folder under Font sources on this device. Add its folder there first.`);
+			if (info.source === 'vault') {
+				const parts = vaultParts(file.path);
+				if (!parts || !vault.some((dir) => parts.length > dir.length && dir.every((d, i) => d === parts[i]))) outside(family, file.path);
+			} else if (info.source === 'folder') {
+				if (!path) return outside(family, file.path);
+				let real: string;
+				try {
+					real = path.realpath(file.path);
+				} catch {
+					fail(`Font "${family}" uses "${file.path}", which is not on this device.`);
+				}
+				const inside = device.some((dir) => {
+					const rel = path.relative(dir, real);
+					return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+				});
+				if (!inside) outside(family, file.path);
+			}
 		}
 	}
+}
+
+/** A vault path as its folder names, with "." and ".." resolved; null when it leaves the vault root. */
+function vaultParts(p: string): string[] | null {
+	const out: string[] = [];
+	for (const part of p.split(/[\\/]+/)) {
+		if (part === '' || part === '.') continue;
+		if (part !== '..') out.push(part);
+		else if (!out.pop()) return null;
+	}
+	return out;
 }
 
 /**
  * Checks the backup against the Font sources as they are now, then applies it; returns the snapshot for Undo.
  * Run inside the queued change, so a Font sources change queued before the import is already in place.
  */
-export function importBackup(data: Backup, backup: Backup, deviceFolders: string[], path: PathFns): Backup {
-	checkDeviceFiles(backup, deviceFolders, path);
+export function importBackup(data: Backup, backup: Backup, folders: FontFolders, path: PathFns): Backup {
+	checkFontFiles(backup, folders, path);
 	const prev = takeSnapshot(data);
 	applyBackup(data, backup);
 	return prev;

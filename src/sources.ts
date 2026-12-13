@@ -1,5 +1,6 @@
 import { App, Platform, normalizePath } from 'obsidian';
 import { FontMeta, Reader, SCRIPT_PROBES, readFontFile } from './fontfile';
+import type { PathFns } from './backup';
 import type { FontInfo, LocalFile, Source } from './slots';
 
 export const FONT_FILE = /\.(ttf|otf|ttc|woff2?)$/i;
@@ -52,6 +53,7 @@ interface FileHandle {
 interface ReadOnlyFs {
 	existsSync(path: string): boolean;
 	readFileSync(path: string): Uint8Array;
+	realpathSync: { native(path: string): string };
 	promises: {
 		readdir(path: string, options: { withFileTypes: true }): Promise<Dirent[]>;
 		open(path: string, flags: 'r'): Promise<FileHandle>;
@@ -74,6 +76,17 @@ export function nodeFs(): Node | null {
 		path: req('path') as Node['path'],
 		home: os.homedir(),
 		env: (req('process') as { env: Record<string, string | undefined> }).env,
+	};
+}
+
+/** Path functions for the import check, or null without file system access. `native` resolves junctions and the real letter case on Windows. */
+export function pathFns(): PathFns {
+	const node = nodeFs();
+	if (!node) return null;
+	return {
+		relative: (from, to) => node.path.relative(from, to),
+		isAbsolute: (p) => node.path.isAbsolute(p),
+		realpath: (p) => node.fs.realpathSync.native(p),
 	};
 }
 

@@ -2,8 +2,10 @@
 // Settings export and import, and the Reset all count. Run: npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { BACKUP_FORMAT, BACKUP_PREFIX, BACKUP_VERSION, type Backup, applyBackup, checkDeviceFiles, collectBackup, importCandidates, exportFileName, parseBackup, restoreSnapshot, serializeBackup, takeSnapshot, toggleValues } from '../src/backup.ts';
+import { BACKUP_FORMAT, BACKUP_PREFIX, BACKUP_VERSION, type Backup, applyBackup, checkFontFiles, collectBackup, importCandidates, exportFileName, parseBackup, restoreSnapshot, serializeBackup, takeSnapshot, toggleValues } from '../src/backup.ts';
 import { LatestUndo, OneAtATime, overrideCount, overridesText } from '../src/confirm.ts';
 
 const lora = { family: 'Lora', category: 'serif', subsets: ['latin', 'cyrillic'], weights: [400, 700], italics: [400] };
@@ -220,24 +222,65 @@ void test('Font sources are not exported, and sources in an older file are ignor
 });
 
 void test('a font from a device folder must be in a folder under Font sources here', () => {
-	const p = path.posix;
+	// realpath as identity: the lexical part of the check.
+	const p = { ...path.posix, realpath: (x: string) => x };
+	const win = { ...path.win32, realpath: (x: string) => x };
+	const dev = (deviceFolders: string[]) => ({ vaultFolders: [], deviceFolders });
 	const folder = (files: string[]) => parseBackup(serializeBackup({ slots: { text: { family: 'Dev', weight: 400, italic: false } }, fonts: { Dev: { ...mine, family: 'Dev', source: 'folder', origin: '/home/me/fonts', files: files.map((f) => ({ path: f, weight: 400, italic: false })) } } }));
-	checkDeviceFiles(folder(['/home/me/fonts/Dev.ttf', '/home/me/fonts/sub/Dev-Bold.ttf']), ['/home/me/fonts'], p);
-	checkDeviceFiles(folder(['/b/x.ttf']), ['/a', '/b'], p);
+	checkFontFiles(folder(['/home/me/fonts/Dev.ttf', '/home/me/fonts/sub/Dev-Bold.ttf']), dev(['/home/me/fonts']), p);
+	checkFontFiles(folder(['/b/x.ttf']), dev(['/a', '/b']), p);
 	for (const bad of ['/etc/passwd', '/home/me/fonts/../.ssh/id_rsa', '/home/me/fontsX/a.ttf', '/home/me/fonts', 'Dev.ttf']) {
-		assert.throws(() => checkDeviceFiles(folder(['/home/me/fonts/ok.ttf', bad]), ['/home/me/fonts'], p), /not in a folder under Font sources/, bad);
+		assert.throws(() => checkFontFiles(folder(['/home/me/fonts/ok.ttf', bad]), dev(['/home/me/fonts']), p), /not in a folder under Font sources/, bad);
 	}
 	// Windows paths, compared the way Windows does.
-	checkDeviceFiles(folder(['c:\\fonts\\Dev.ttf']), ['C:\\Fonts'], path.win32);
-	assert.throws(() => checkDeviceFiles(folder(['D:\\Fonts\\Dev.ttf']), ['C:\\Fonts'], path.win32), /not in a folder under Font sources/);
+	checkFontFiles(folder(['c:\\fonts\\Dev.ttf']), dev(['C:\\Fonts']), win);
+	assert.throws(() => checkFontFiles(folder(['D:\\Fonts\\Dev.ttf']), dev(['C:\\Fonts']), win), /not in a folder under Font sources/);
 	// No folders, or no file system access (mobile): refused.
-	assert.throws(() => checkDeviceFiles(folder(['/home/me/fonts/Dev.ttf']), [], p), /Font "Dev" uses/);
-	assert.throws(() => checkDeviceFiles(folder(['/home/me/fonts/Dev.ttf']), ['/home/me/fonts'], null), /Font "Dev" uses/);
+	assert.throws(() => checkFontFiles(folder(['/home/me/fonts/Dev.ttf']), dev([]), p), /Font "Dev" uses/);
+	assert.throws(() => checkFontFiles(folder(['/home/me/fonts/Dev.ttf']), dev(['/home/me/fonts']), null), /Font "Dev" uses/);
 	// Without file system access (mobile), an installed font from another device is refused too.
-	assert.throws(() => checkDeviceFiles({ slots: {}, fonts: { Sys: { ...lora, family: 'Sys', source: 'system' } } }, [], null), /Font "Sys" is installed on another device/);
-	// Vault, Google and installed fonts are not read from device folders, so they pass.
-	checkDeviceFiles(sample(), [], null);
-	checkDeviceFiles({ slots: {}, fonts: { Sys: { ...lora, family: 'Sys', source: 'system', files: [{ path: '/etc/passwd', weight: 400, italic: false }] } } }, [], p);
+	assert.throws(() => checkFontFiles({ slots: {}, fonts: { Sys: { ...lora, family: 'Sys', source: 'system' } } }, dev([]), null), /Font "Sys" is installed on another device/);
+	// Google and installed fonts are not read by path, so they pass.
+	checkFontFiles({ slots: {}, fonts: { Lora: lora } }, dev([]), null);
+	checkFontFiles({ slots: {}, fonts: { Sys: { ...lora, family: 'Sys', source: 'system', files: [{ path: '/etc/passwd', weight: 400, italic: false }] } } }, dev([]), p);
+});
+
+void test('a vault font must be in a vault folder under Font sources', () => {
+	const vault = (vaultFolders: string[]) => ({ vaultFolders, deviceFolders: [] });
+	const at = (p: string) => ({ slots: {}, fonts: { Mine: { ...mine, files: [{ path: p, weight: 400, italic: false }] } } });
+	checkFontFiles(sample(), vault(['fonts']), null);
+	checkFontFiles(at('fonts/sub/Mine.ttf'), vault(['other', 'fonts']), null);
+	// Compared as normalized paths, not raw strings.
+	checkFontFiles(at('fonts//Mine.ttf'), vault(['./fonts/']), null);
+	checkFontFiles(at('.hidden/fonts/Mine.ttf'), vault(['.hidden/fonts']), null);
+	checkFontFiles(at('fonts\\Mine.ttf'), vault(['fonts']), null);
+	for (const [file, folders] of [['Secrets/x.ttf', ['fonts']], ['fontsX/x.ttf', ['fonts']], ['fonts', ['fonts']], ['x.ttf', ['fonts']], ['fonts/x.ttf', []], ['Fonts/x.ttf', ['fonts']], ['fonts/x.ttf', ['..', '']]] as const) {
+		assert.throws(() => checkFontFiles(at(file), vault([...folders]), null), /not in a folder under Font sources/, file);
+	}
+});
+
+void test('a device font reached through a symlink or junction out of the folder is refused', () => {
+	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ft-')));
+	try {
+		const allowed = path.join(root, 'allowed');
+		const outside = path.join(root, 'outside');
+		fs.mkdirSync(allowed);
+		fs.mkdirSync(outside);
+		fs.writeFileSync(path.join(allowed, 'ok.ttf'), 'x');
+		fs.writeFileSync(path.join(outside, 'secret.ttf'), 'x');
+		// 'junction' on Windows needs no admin rights; elsewhere it is a plain directory symlink.
+		fs.symlinkSync(outside, path.join(allowed, 'link'), 'junction');
+		const real = { relative: (a: string, b: string) => path.relative(a, b), isAbsolute: (x: string) => path.isAbsolute(x), realpath: (x: string) => fs.realpathSync.native(x) };
+		const font = (file: string) => ({ slots: {}, fonts: { Dev: { ...mine, family: 'Dev', source: 'folder' as const, files: [{ path: file, weight: 400, italic: false }] } } });
+		const folders = { vaultFolders: [], deviceFolders: [allowed] };
+		checkFontFiles(font(path.join(allowed, 'ok.ttf')), folders, real);
+		assert.throws(() => checkFontFiles(font(path.join(allowed, 'link', 'secret.ttf')), folders, real), /not in a folder under Font sources/);
+		assert.throws(() => checkFontFiles(font(path.join(allowed, 'missing.ttf')), folders, real), /which is not on this device/);
+		// A Font sources folder that is itself a link is resolved too.
+		checkFontFiles(font(path.join(outside, 'secret.ttf')), { vaultFolders: [], deviceFolders: [path.join(allowed, 'link')] }, real);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
 });
 
 void test('Import lists every JSON file, our exports first, each group newest first', () => {

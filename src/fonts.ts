@@ -1,4 +1,5 @@
 import { DataAdapter, normalizePath, requestUrl } from 'obsidian';
+import { downloadFiles } from './fileFlows';
 
 // Google picks the file format by user agent. A desktop Chrome UA gets woff2 everywhere, mobile included.
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
@@ -74,21 +75,23 @@ function slug(family: string): string {
 }
 
 /** Downloads the blocks' files into `dir/<family>/`, skipping files already there. */
-export async function downloadBlocks(adapter: DataAdapter, dir: string, family: string, blocks: Block[]): Promise<Face[]> {
+/**
+ * Downloads the files of the blocks that are not on disk yet; existing files are never overwritten. Returns the
+ * faces, the files it wrote and the folder if it created it, so a failed save can remove them. If a download
+ * fails, the files and folder it created are removed before the error is rethrown.
+ */
+export async function downloadBlocks(adapter: DataAdapter, dir: string, family: string, blocks: Block[]): Promise<{ faces: Face[]; written: string[]; madeFolder: string | null }> {
 	const folder = normalizePath(`${dir}/${slug(family)}`);
-	if (!(await adapter.exists(folder))) await adapter.mkdir(folder);
 	const faces: Face[] = [];
+	const files: { file: string; get: () => Promise<ArrayBuffer> }[] = [];
 	for (const b of blocks) {
 		const name = b.url.split('/').pop()?.split('?')[0] ?? '';
 		if (!/^[\w.-]+$/.test(name)) continue;
 		const file = `${folder}/${name}`;
-		if (!(await adapter.exists(file))) {
-			const res = await requestUrl({ url: b.url });
-			await adapter.writeBinary(file, res.arrayBuffer);
-		}
+		files.push({ file, get: async () => (await requestUrl({ url: b.url })).arrayBuffer });
 		faces.push({ style: b.style, weight: b.weight, range: b.range, file, format: b.format });
 	}
-	return faces;
+	return { faces, ...(await downloadFiles(adapter, folder, files)) };
 }
 
 /**

@@ -1,9 +1,9 @@
 import { App, FuzzySuggestModal, Modal, Notice, TFile } from 'obsidian';
-import { checkDeviceFiles, exportFileName, importCandidates, parseBackup, serializeBackup } from './backup';
+import { checkFontFiles, exportFileName, exportText, importCandidates, parseBackup } from './backup';
 import { OneAtATime } from './confirm';
 import { ConfirmModal } from './confirmModal';
 import type FontTailorPlugin from './main';
-import { nodeFs } from './sources';
+import { pathFns } from './sources';
 
 let exporting: Promise<void> | null = null;
 const importing = new OneAtATime();
@@ -19,7 +19,8 @@ async function writeExport(plugin: FontTailorPlugin): Promise<void> {
 	const now = new Date();
 	let path = exportFileName(now);
 	try {
-		const text = serializeBackup(plugin.data);
+		// Waits for changes still in the queue, so the file holds what the settings will be, not a state a failing save rolls back.
+		const text = await exportText(() => plugin.idle(), () => plugin.data);
 		// Never write a file that Import would refuse, for example after a hand edit of data.json.
 		parseBackup(text);
 		// Any file or folder already at the name, ours or not, is left alone: the export takes the next free name.
@@ -62,7 +63,8 @@ export function importSettings(plugin: FontTailorPlugin): void {
 			const text = await plugin.app.vault.read(file);
 			if (plugin.unloaded) return done();
 			backup = parseBackup(text);
-			checkDeviceFiles(backup, plugin.sources.deviceFolders, nodeFs()?.path ?? null);
+			// A quick answer before the question; checked again when the import runs.
+			checkFontFiles(backup, plugin.sources, pathFns());
 		} catch (e) {
 			fail(e);
 			return done();

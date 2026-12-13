@@ -80,6 +80,11 @@ export class Changes<D extends object> {
 	}
 }
 
+/** Runs `next` after `prev` settles, whether it failed or not, so one failed run does not stop the ones after it. */
+export function after(prev: Promise<unknown>, next: () => Promise<void>): Promise<void> {
+	return prev.catch(() => undefined).then(next);
+}
+
 /** Makes `target` equal to `copy` without replacing the object, so code holding a reference sees the rollback. */
 export function restoreInPlace<D extends object>(target: D, copy: D): void {
 	for (const k of Object.keys(target)) delete (target as Record<string, unknown>)[k];
