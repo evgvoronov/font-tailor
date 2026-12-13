@@ -55,10 +55,11 @@ export function importCandidates<T extends { extension: string; basename: string
 	return files.filter((f) => f.extension === 'json').sort((a, b) => ours(a) - ours(b) || b.stat.mtime - a.stat.mtime);
 }
 
-export function exportFileName(d: Date): string {
-	const p = (n: number, len = 2) => String(n).padStart(len, '0');
+/** `n` > 1 adds "-n", for when a file with the plain name is already there. */
+export function exportFileName(d: Date, n = 1): string {
+	const p = (v: number, len = 2) => String(v).padStart(len, '0');
 	// Milliseconds too, so two exports in the same second get two files.
-	return `${BACKUP_PREFIX}${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}.json`;
+	return `${BACKUP_PREFIX}${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}${n > 1 ? `-${n}` : ''}.json`;
 }
 
 export function serializeBackup(data: Backup): string {

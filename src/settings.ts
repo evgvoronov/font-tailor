@@ -138,9 +138,9 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		bar.createDiv({ cls: 'ft-preview-title', text: 'Preview' });
 		// Only shown in the narrow layout, where the preview is a compact panel over the slots.
 		new ExtraButtonComponent(bar).setIcon('chevrons-down-up').setTooltip('Collapse or expand the preview').onClick(() => {
-			this.plugin.data.previewCollapsed = !this.plugin.data.previewCollapsed;
-			aside.toggleClass('is-collapsed', this.plugin.data.previewCollapsed);
-			void this.plugin.saveData(this.plugin.data);
+			const collapsed = !aside.hasClass('is-collapsed');
+			aside.toggleClass('is-collapsed', collapsed);
+			void this.plugin.setPreviewCollapsed(collapsed);
 		}).extraSettingsEl.addClass('ft-collapse');
 		this.noteEl = aside.createDiv('ft-note');
 		aside.createDiv({ cls: 'ft-legend', text: 'Hover a slot to see what it changes here. Select any part of the note to pick its font.' });

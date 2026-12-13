@@ -188,6 +188,9 @@ void test('export file names carry date and time and the import prefix', () => {
 	assert.ok(name.startsWith(BACKUP_PREFIX));
 	// Two exports in the same second get two names.
 	assert.notEqual(exportFileName(new Date(2026, 0, 5, 9, 7, 3, 5)), name);
+	// When the name is taken, export takes the next one instead of writing over the file.
+	assert.equal(exportFileName(new Date(2026, 0, 5, 9, 7, 3, 4), 2), 'font-tailor-settings-2026-01-05-09-07-03-004-2.json');
+	assert.equal(exportFileName(new Date(2026, 0, 5, 9, 7, 3, 4), 1), name);
 });
 
 void test('the toggles show the stored settings, including after an import', () => {

@@ -1,7 +1,7 @@
 import { Modal, Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss, fontStack } from './apply';
 import { Backup, applyBackup, restoreSnapshot, takeSnapshot } from './backup';
-import { LatestUndo } from './confirm';
+import { Changes } from './changes';
 import { exportSettings, importSettings } from './backupUi';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
@@ -50,7 +50,8 @@ export default class FontTailorPlugin extends Plugin {
 	/** A slot value the picker shows live while its size slider moves; not saved. */
 	private draft: { slot: SlotId; value: SlotValue; font: FontInfo } | null = null;
 	private warnedOldInstaller = false;
-	private undo = new LatestUndo();
+	/** All changes to `data` go through this queue, in order; it also tracks which Undo still works. */
+	private changes = new Changes(() => this.data, (d) => this.saveData(d));
 	/** Dialogs to close when the plugin unloads, so none can save after that. */
 	readonly modals = new Set<Modal>();
 	/** Set on unload, so work that finishes after it (a file read) stops. */
@@ -122,10 +123,10 @@ export default class FontTailorPlugin extends Plugin {
 	}
 
 	async setSources(sources: SourceSettings): Promise<void> {
-		this.data.sources = sources;
-		this.local = null;
-		await this.saveData(this.data);
-		this.undo.next();
+		await this.change(() => {
+			this.data.sources = sources;
+			this.local = null;
+		});
 		await this.getLocalFonts();
 		this.onChange?.();
 	}
@@ -155,16 +156,15 @@ export default class FontTailorPlugin extends Plugin {
 		}
 		const all = [...vault, ...folders, ...system];
 		// Keep stored entries of fonts in use up to date (new weights, moved files).
-		let changed = false;
-		for (const f of all) {
+		const stale = (f: FontInfo) => {
 			const used = this.data.fonts[f.family];
-			if (used && used.source === f.source && (used.origin ?? f.origin) === f.origin && JSON.stringify(used) !== JSON.stringify(f)) {
-				this.data.fonts[f.family] = f;
-				changed = true;
-			}
-		}
-		if (changed) {
-			await this.saveData(this.data);
+			return !!used && used.source === f.source && (used.origin ?? f.origin) === f.origin && JSON.stringify(used) !== JSON.stringify(f);
+		};
+		if (all.some(stale)) {
+			// A background refresh: it must not retire the Undo of the user's last change.
+			await this.change(() => {
+				for (const f of all.filter(stale)) this.data.fonts[f.family] = f;
+			}, { retire: false });
 			this.applyFonts();
 		}
 		return all;
@@ -174,7 +174,7 @@ export default class FontTailorPlugin extends Plugin {
 	async importFiles(files: File[]): Promise<number> {
 		const adapter = this.app.vault.adapter;
 		if (!(await adapter.exists(IMPORT_FOLDER))) await adapter.mkdir(IMPORT_FOLDER);
-		let n = 0;
+		const added: string[] = [];
 		for (const file of files) {
 			const target = normalizePath(`${IMPORT_FOLDER}/${file.name}`);
 			try {
@@ -184,17 +184,18 @@ export default class FontTailorPlugin extends Plugin {
 				await readFontFile(async (o, l) => new Uint8Array(buf, o, Math.max(0, Math.min(l, buf.byteLength - o))), file.name);
 				if (await adapter.exists(target)) throw new Error('a file with this name is already there');
 				await adapter.writeBinary(target, buf);
-				this.data.imported = [...(this.data.imported ?? []), target];
-				n++;
+				added.push(target);
 			} catch (e) {
 				new Notice(`Skipped ${file.name}: ${e instanceof Error ? e.message : String(e)}`);
 			}
 		}
-		await this.saveData(this.data);
+		await this.change(() => {
+			this.data.imported = [...(this.data.imported ?? []), ...added];
+		}, { retire: false });
 		if (!this.sources.vaultFolders.includes(IMPORT_FOLDER)) await this.setSources({ ...this.sources, vaultFolders: [...this.sources.vaultFolders, IMPORT_FOLDER] });
 		else await this.getLocalFonts(true);
 		this.onChange?.();
-		return n;
+		return added.length;
 	}
 
 	/** Font sources for the faces of a vault or folder font; src is null when the file is not on this device. */
@@ -221,18 +222,22 @@ export default class FontTailorPlugin extends Plugin {
 	 * notice; files already missing are only dropped from the list.
 	 */
 	async deleteDownload(family: string): Promise<void> {
-		const files = this.data.files[family];
-		if (!files || this.downloadUsers(family).length) return;
 		const adapter = this.app.vault.adapter;
-		const saved = new Map<string, ArrayBuffer>();
-		for (const file of new Set(files.faces.map((f) => f.file))) {
-			if (!(await adapter.exists(file))) continue;
-			saved.set(file, await adapter.readBinary(file));
-			await adapter.remove(file);
-		}
-		delete this.data.files[family];
-		this.estimates.clear();
-		await this.saveData(this.data);
+		const done = await this.change(async (live) => {
+			const files = this.data.files[family];
+			if (!files || this.downloadUsers(family).length) return null;
+			const saved = new Map<string, ArrayBuffer>();
+			for (const file of new Set(files.faces.map((f) => f.file))) {
+				if (!(await adapter.exists(file))) continue;
+				saved.set(file, await adapter.readBinary(file));
+				await adapter.remove(file);
+			}
+			delete this.data.files[family];
+			this.estimates.clear();
+			return { files, saved, live };
+		});
+		if (!done) return;
+		const { files, saved, live } = done;
 		this.onChange?.();
 		const folder = files.faces[0]?.file.split('/').slice(0, -1).join('/');
 		try {
@@ -241,15 +246,12 @@ export default class FontTailorPlugin extends Plugin {
 		} catch (e) {
 			console.error('Font Tailor: remove folder', folder, e);
 		}
-		this.notifyUndo(`Deleted ${family}`, async () => {
+		this.notifyUndo(`Deleted ${family}`, live, async () => {
 			if (folder && !(await adapter.exists(folder))) await adapter.mkdir(folder);
 			for (const [file, buf] of saved) await adapter.writeBinary(file, buf);
 			this.data.files[family] = files;
 			this.estimates.clear();
-			await this.saveData(this.data);
-			this.undo.next();
-			this.onChange?.();
-		});
+		}, () => this.onChange?.());
 	}
 
 	private estimates = new Map<string, Promise<number>>();
@@ -314,11 +316,14 @@ export default class FontTailorPlugin extends Plugin {
 
 	/** Changes the slots, applies them and offers Undo in a notice. */
 	async changeSlots(change: (slots: SlotValues) => void, message: string, font?: FontInfo): Promise<void> {
-		const prev = takeSnapshot(this.data);
-		if (font) this.data.fonts[font.family] = font;
-		change(this.data.slots);
-		await this.commit();
-		this.offerUndo(message, prev);
+		const { prev, live } = await this.change((live) => {
+			const prev = takeSnapshot(this.data);
+			if (font) this.data.fonts[font.family] = font;
+			change(this.data.slots);
+			return { prev, live };
+		});
+		this.applied();
+		this.offerUndo(message, prev, live);
 	}
 
 	/**
@@ -326,37 +331,56 @@ export default class FontTailorPlugin extends Plugin {
 	 * fails, the settings in memory go back to what they were (nothing was applied yet) and the error is rethrown.
 	 */
 	async restore(backup: Backup, name: string): Promise<void> {
-		const prev = takeSnapshot(this.data);
-		applyBackup(this.data, backup);
-		try {
-			await this.saveData(this.data);
-		} catch (e) {
-			restoreSnapshot(this.data, prev);
-			throw e;
-		}
+		const { prev, live } = await this.changes.run((live) => {
+			const prev = takeSnapshot(this.data);
+			applyBackup(this.data, backup);
+			return { prev, live };
+		});
 		this.local = null;
 		this.applied();
-		this.offerUndo(`Imported settings from ${name}`, prev);
+		this.offerUndo(`Imported settings from ${name}`, prev, live);
 	}
 
-	/** A notice whose Undo puts back `prev`; it does nothing once a later change has offered its own Undo. */
-	private offerUndo(message: string, prev: Backup): void {
-		this.notifyUndo(message, async () => {
+	/**
+	 * Runs a change through the queue. If it cannot be saved, the data in memory is already back to its
+	 * state before the change (so it matches data.json); this says so and redraws, then rethrows.
+	 */
+	private change<T>(mutate: (live: () => boolean) => T | Promise<T>, opts?: { retire?: boolean }): Promise<T> {
+		return this.changes.run(mutate, opts).catch((e: unknown) => {
+			console.error('Font Tailor: save', e);
+			new Notice(`Could not save settings. ${e instanceof Error ? e.message : String(e)} Nothing was changed.`, 10000);
+			this.onChange?.();
+			throw e;
+		});
+	}
+
+	/** A notice whose Undo puts back `prev`, as long as `live` says no later change has started. */
+	private offerUndo(message: string, prev: Backup, live: () => boolean): void {
+		let rescan = false;
+		this.notifyUndo(message, live, () => {
 			const before = this.data.fonts;
 			restoreSnapshot(this.data, prev);
 			// The snapshot can hold an older entry of a local font (moved files, new weights): scan again to refresh it.
-			const rescan = Object.values(this.data.fonts).some((f) => (f.source ?? 'google') !== 'google' && JSON.stringify(f) !== JSON.stringify(before[f.family]));
-			await this.commit();
+			rescan = Object.values(this.data.fonts).some((f) => (f.source ?? 'google') !== 'google' && JSON.stringify(f) !== JSON.stringify(before[f.family]));
+		}, () => {
+			this.applied();
 			if (rescan) void this.getLocalFonts(true);
 		});
 	}
 
-	/** A notice with Undo that works only while no later change (slots, import, reset, deleted font) has offered its own. */
-	private notifyUndo(message: string, undo: () => Promise<void>): void {
-		const live = this.undo.next();
+	/**
+	 * A notice with Undo. `live` is the Undo generation of the change it undoes: once any later change has
+	 * started (slots, import, reset, languages, toggles, sources, deleted font), Undo does nothing. The Undo
+	 * runs `restore` as a change of its own, then `after`.
+	 */
+	private notifyUndo(message: string, live: () => boolean, restore: () => void | Promise<void>, after: () => void): void {
+		// A later change started while this one was saving: there is nothing left to undo.
+		if (!live()) {
+			new Notice(message);
+			return;
+		}
 		notify(message, () => {
-			if (!live()) return;
-			undo().catch((e) => {
+			this.changes.undoIfLive(live, restore)?.then(after, (e) => {
 				console.error('Font Tailor: undo', e);
 				new Notice(`Could not undo. ${e instanceof Error ? e.message : String(e)}`);
 			});
@@ -364,18 +388,20 @@ export default class FontTailorPlugin extends Plugin {
 	}
 
 	async setScripts(ids: string[]): Promise<void> {
-		this.data.scripts = ids;
-		await this.commit();
-	}
-
-	private async commit(): Promise<void> {
-		await this.saveData(this.data);
+		await this.change(() => {
+			this.data.scripts = ids;
+		});
 		this.applied();
 	}
 
-	/** After a change is saved: retire older Undo buttons, then apply and redraw. */
+	async setPreviewCollapsed(on: boolean): Promise<void> {
+		await this.change(() => {
+			this.data.previewCollapsed = on;
+		}, { retire: false });
+	}
+
+	/** After a change is saved: apply and redraw. */
 	private applied(): void {
-		this.undo.next();
 		this.applyFonts();
 		this.onChange?.();
 		this.sync();
@@ -429,13 +455,17 @@ export default class FontTailorPlugin extends Plugin {
 	}
 
 	async setMatchXHeight(on: boolean): Promise<void> {
-		this.data.matchXHeight = on;
-		await this.commit();
+		await this.change(() => {
+			this.data.matchXHeight = on;
+		});
+		this.applied();
 	}
 
 	async setForceFonts(on: boolean): Promise<void> {
-		this.data.forceFonts = on;
-		await this.commit();
+		await this.change(() => {
+			this.data.forceFonts = on;
+		});
+		this.applied();
 	}
 
 	/**
@@ -499,7 +529,7 @@ export default class FontTailorPlugin extends Plugin {
 
 	private async syncNow(): Promise<void> {
 		const scripts = this.scripts;
-		let changed = false;
+		const got = new Map<string, FamilyFiles>();
 		// Saved slots only: a picker draft never downloads.
 		for (const [family, needed] of this.usedFamilies(this.data.slots)) {
 			if ((this.info(family)?.source ?? 'google') !== 'google') continue;
@@ -511,8 +541,7 @@ export default class FontTailorPlugin extends Plugin {
 			try {
 				const blocks = (await fetchBlocks(family, tuples)).filter((b) => keepsBlock(b.label, wanted));
 				const faces = await downloadBlocks(this.app.vault.adapter, this.fontsDir, family, blocks);
-				this.data.files[family] = { tuples, scripts: wanted, faces };
-				changed = true;
+				got.set(family, { tuples, scripts: wanted, faces });
 			} catch (e) {
 				console.error('Font Tailor: download failed', family, e);
 				new Notice(`Could not download ${family}. Check the connection. Font Tailor tries again on the next change or restart.`);
@@ -520,8 +549,10 @@ export default class FontTailorPlugin extends Plugin {
 				progress.hide();
 			}
 		}
-		if (!changed) return;
-		await this.saveData(this.data);
+		if (!got.size) return;
+		await this.change(() => {
+			for (const [family, files] of got) this.data.files[family] = files;
+		}, { retire: false });
 		this.applyFonts();
 		this.onChange?.();
 	}

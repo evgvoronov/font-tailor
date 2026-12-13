@@ -8,7 +8,7 @@ import { nodeFs } from './sources';
 let exporting: Promise<void> | null = null;
 const importing = new OneAtATime();
 
-/** Writes the settings to a new font-tailor-settings-<date>-<time>.json in the vault root. A click while one is running joins it. */
+/** Writes the settings to a new font-tailor-settings-<date>-<time>.json in the vault root, never over an existing file. A click while one is running joins it. */
 export function exportSettings(plugin: FontTailorPlugin): Promise<void> {
 	exporting ??= writeExport(plugin).finally(() => (exporting = null));
 	return exporting;
@@ -16,30 +16,24 @@ export function exportSettings(plugin: FontTailorPlugin): Promise<void> {
 
 async function writeExport(plugin: FontTailorPlugin): Promise<void> {
 	const vault = plugin.app.vault;
-	const path = exportFileName(new Date());
+	const now = new Date();
+	let path = exportFileName(now);
 	try {
 		const text = serializeBackup(plugin.data);
 		// Never write a file that Import would refuse, for example after a hand edit of data.json.
 		parseBackup(text);
-		let file = vault.getAbstractFileByPath(path);
-		if (file && !(file instanceof TFile)) throw new Error(`"${path}" is a folder.`);
-		if (!file) {
-			try {
-				await vault.create(path, text);
-			} catch (e) {
-				// Created in the meantime, for example by sync: fall through to the existing-file case.
-				file = vault.getAbstractFileByPath(path);
-				if (!(file instanceof TFile)) throw e;
+		// Any file or folder already at the name, ours or not, is left alone: the export takes the next free name.
+		for (let n = 2; ; n++) {
+			if (!vault.getAbstractFileByPath(path)) {
+				try {
+					await vault.create(path, text);
+					break;
+				} catch (e) {
+					// Created in the meantime, for example by sync: try the next name.
+					if (!vault.getAbstractFileByPath(path)) throw e;
+				}
 			}
-		}
-		if (file instanceof TFile) {
-			// Only ever replace our own export (same second); anything else is left alone.
-			try {
-				parseBackup(await vault.read(file));
-			} catch {
-				throw new Error(`"${path}" already exists and is not a settings export.`);
-			}
-			await vault.modify(file, text);
+			path = exportFileName(now, n);
 		}
 		new Notice(`Exported settings to "${path}".`);
 	} catch (e) {

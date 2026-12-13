@@ -473,8 +473,8 @@ export class FontPicker extends Modal {
 		const drafting = this.drafting;
 		this.drafting = false;
 		this.close();
-		void this.plugin.changeSlots((s) => (s[this.slot] = value), `${SLOTS[this.slot].name}: ${f.family} ${styleName(value.weight, value.italic)}${value.size ? `, ${Math.round(value.size * 100)}%` : ''}`, f);
-		// changeSlots has stored the value already, so ending the draft shows no flash of the old one.
-		if (drafting) this.plugin.previewSlot(this.slot, null);
+		const change = this.plugin.changeSlots((s) => (s[this.slot] = value), `${SLOTS[this.slot].name}: ${f.family} ${styleName(value.weight, value.italic)}${value.size ? `, ${Math.round(value.size * 100)}%` : ''}`, f);
+		// The draft shows the new value until the change is stored, so ending it then shows no flash of the old one.
+		void (drafting ? change.finally(() => this.plugin.previewSlot(this.slot, null)) : change);
 	}
 }
