@@ -16,6 +16,22 @@ export function resetQuestion(slots: SlotValues): string | null {
 	return n === 0 ? null : `Reset ${overridesText(n)}?`;
 }
 
+/** Lets one run of a flow (an import) go at a time. */
+export class OneAtATime {
+	private busy = false;
+	/** A release function, or null while a run is going. Releasing twice is harmless. */
+	start(): (() => void) | null {
+		if (this.busy) return null;
+		this.busy = true;
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			this.busy = false;
+		};
+	}
+}
+
 /** Only the newest Undo works: an older notice still on screen must not undo over a later change. */
 export class LatestUndo {
 	private n = 0;

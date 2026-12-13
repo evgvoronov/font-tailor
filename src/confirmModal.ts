@@ -3,6 +3,9 @@ import { App, ButtonComponent, Modal, requireApiVersion } from 'obsidian';
 /** Asks before a change; the action button comes first, as in Obsidian's own dialogs. */
 export class ConfirmModal extends Modal {
 	closed = false;
+	private confirmed = false;
+	/** Called when the dialog closes, with whether the action button closed it. */
+	onClosed: ((confirmed: boolean) => void) | null = null;
 
 	/** `openSet` holds the dialogs the plugin closes when it unloads. */
 	constructor(app: App, private openSet: Set<Modal>, title: string, private text: string, private action: string, private onConfirm: () => void) {
@@ -15,6 +18,7 @@ export class ConfirmModal extends Modal {
 		this.contentEl.setText(this.text);
 		const buttons = this.modalEl.createDiv('modal-button-container');
 		destructive(new ButtonComponent(buttons)).setButtonText(this.action).onClick(() => {
+			this.confirmed = true;
 			this.close();
 			this.onConfirm();
 		});
@@ -26,6 +30,7 @@ export class ConfirmModal extends Modal {
 		this.openSet.delete(this);
 		this.contentEl.empty();
 		this.modalEl.querySelector('.modal-button-container')?.remove();
+		this.onClosed?.(this.confirmed);
 	}
 }
 

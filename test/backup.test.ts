@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BACKUP_FORMAT, BACKUP_PREFIX, BACKUP_VERSION, type Backup, applyBackup, collectBackup, exportFileName, parseBackup, restoreSnapshot, serializeBackup, takeSnapshot, toggleValues } from '../src/backup.ts';
-import { LatestUndo, overrideCount, resetQuestion } from '../src/confirm.ts';
+import { LatestUndo, OneAtATime, overrideCount, resetQuestion } from '../src/confirm.ts';
 
 const lora = { family: 'Lora', category: 'serif', subsets: ['latin', 'cyrillic'], weights: [400, 700], italics: [400] };
 const mine = { family: 'Mine', category: 'sans-serif', subsets: ['latin'], weights: [400], italics: [], source: 'vault' as const, origin: 'fonts', files: [{ path: 'fonts/Mine.ttf', weight: 400, italic: false }] };
@@ -107,12 +107,13 @@ void test('wrong types and values are rejected', () => {
 	assert.throws(() => parseBackup(slot({ family: '   ', weight: 400, italic: false })), /family is empty/);
 	// Inherited object keys must not count as fonts.
 	assert.throws(() => parseBackup(slot({ family: 'toString', weight: 400, italic: false })), /"toString", which is missing from fonts/);
+	assert.throws(() => parseBackup(slot({ family: 'constructor', weight: 400, italic: false })), /"constructor", which is missing from fonts/);
 	assert.throws(() => parseBackup(slot({ family: '__proto__', weight: 400, italic: false })), /slots\.text\.family is not a font name/);
 	assert.throws(() => parseBackup(file((j) => (j.settings.fonts = JSON.parse('{"__proto__": {"family": "__proto__", "category": "serif", "subsets": [], "weights": [400], "italics": []}}') as unknown))), /fonts\.__proto__\.family is not a font name/);
 	assert.throws(() => parseBackup(slot({ family: 'Nowhere', weight: 400, italic: false })), /slots\.text uses "Nowhere", which is missing from fonts/);
 	assert.throws(() => parseBackup(file((j) => delete (j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.files)), /fonts\.Mine\.files must list the font files/);
 	assert.throws(() => parseBackup(file((j) => ((j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.files = []))), /fonts\.Mine\.files must list the font files/);
-	for (const bad of ['', ' ', '.', '/']) {
+	for (const bad of ['', ' ', '.', '/', '..', './..', 'a/..', '../fonts', 'a/../..', '..\\x']) {
 		assert.throws(() => parseBackup(file((j) => ((j.settings.sources as Record<string, unknown>).vaultFolders = ['fonts', bad]))), /sources\.vaultFolders\[1\] must name a folder/);
 		assert.throws(() => parseBackup(file((j) => ((j.settings.sources as Record<string, unknown>).deviceFolders = [bad]))), /sources\.deviceFolders\[0\] must name a folder/);
 	}
@@ -175,10 +176,11 @@ void test('only the newest Undo works', () => {
 });
 
 void test('export file names carry date and time and the import prefix', () => {
-	const name = exportFileName(new Date(2026, 0, 5, 9, 7, 3));
-	assert.equal(name, 'font-tailor-settings-2026-01-05-09-07-03.json');
+	const name = exportFileName(new Date(2026, 0, 5, 9, 7, 3, 4));
+	assert.equal(name, 'font-tailor-settings-2026-01-05-09-07-03-004.json');
 	assert.ok(name.startsWith(BACKUP_PREFIX));
-	assert.notEqual(exportFileName(new Date(2026, 0, 5, 9, 7, 4)), name);
+	// Two exports in the same second get two names.
+	assert.notEqual(exportFileName(new Date(2026, 0, 5, 9, 7, 3, 5)), name);
 });
 
 void test('the toggles show the stored settings, including after an import', () => {
@@ -188,4 +190,24 @@ void test('the toggles show the stored settings, including after an import', () 
 	data.forceFonts = undefined;
 	applyBackup(data, parseBackup(serializeBackup(sample())));
 	assert.deepEqual(toggleValues(data), { matchXHeight: false, forceFonts: true });
+});
+
+void test('folders inside the root pass, including paths with .. that stay inside', () => {
+	const b = parseBackup(file((j) => (j.settings.sources = { vaultFolders: ['fonts', 'a/../b', './fonts/x'], deviceFolders: ['/home/me/fonts', 'C:\\Fonts\\..\\More'], systemFonts: false })));
+	assert.deepEqual(b.sources?.vaultFolders, ['fonts', 'a/../b', './fonts/x']);
+});
+
+void test('only one import runs at a time', () => {
+	const flow = new OneAtATime();
+	const done = flow.start();
+	assert.ok(done);
+	assert.equal(flow.start(), null);
+	done();
+	// Releasing again (cancel after an error) does not free a later run.
+	const next = flow.start();
+	assert.ok(next);
+	done();
+	assert.equal(flow.start(), null);
+	next();
+	assert.ok(flow.start());
 });

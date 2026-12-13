@@ -241,14 +241,15 @@ export default class FontTailorPlugin extends Plugin {
 		} catch (e) {
 			console.error('Font Tailor: remove folder', folder, e);
 		}
-		notify(`Deleted ${family}`, () => void (async () => {
+		this.notifyUndo(`Deleted ${family}`, async () => {
 			if (folder && !(await adapter.exists(folder))) await adapter.mkdir(folder);
 			for (const [file, buf] of saved) await adapter.writeBinary(file, buf);
 			this.data.files[family] = files;
 			this.estimates.clear();
 			await this.saveData(this.data);
+			this.undo.next();
 			this.onChange?.();
-		})());
+		});
 	}
 
 	private estimates = new Map<string, Promise<number>>();
@@ -340,17 +341,23 @@ export default class FontTailorPlugin extends Plugin {
 
 	/** A notice whose Undo puts back `prev`; it does nothing once a later change has offered its own Undo. */
 	private offerUndo(message: string, prev: Backup): void {
-		const live = this.undo.next();
-		notify(message, () => {
-			if (!live()) return;
+		this.notifyUndo(message, async () => {
 			const before = { sources: JSON.stringify(this.data.sources), fonts: this.data.fonts };
 			restoreSnapshot(this.data, prev);
 			// The snapshot can hold an older entry of a local font (moved files, new weights): scan again to refresh it.
 			const rescan = JSON.stringify(this.data.sources) !== before.sources
 				|| Object.values(this.data.fonts).some((f) => (f.source ?? 'google') !== 'google' && JSON.stringify(f) !== JSON.stringify(before.fonts[f.family]));
-			this.commit().then(() => {
-				if (rescan) void this.getLocalFonts(true);
-			}).catch((e) => {
+			await this.commit();
+			if (rescan) void this.getLocalFonts(true);
+		});
+	}
+
+	/** A notice with Undo that works only while no later change (slots, import, reset, deleted font) has offered its own. */
+	private notifyUndo(message: string, undo: () => Promise<void>): void {
+		const live = this.undo.next();
+		notify(message, () => {
+			if (!live()) return;
+			undo().catch((e) => {
 				console.error('Font Tailor: undo', e);
 				new Notice(`Could not undo. ${e instanceof Error ? e.message : String(e)}`);
 			});

@@ -49,8 +49,9 @@ export function restoreSnapshot(data: Backup, snap: Backup): void {
 export const BACKUP_PREFIX = 'font-tailor-settings-';
 
 export function exportFileName(d: Date): string {
-	const p = (n: number) => String(n).padStart(2, '0');
-	return `${BACKUP_PREFIX}${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.json`;
+	const p = (n: number, len = 2) => String(n).padStart(len, '0');
+	// Milliseconds too, so two exports in the same second get two files.
+	return `${BACKUP_PREFIX}${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}.json`;
 }
 
 export function serializeBackup(data: Backup): string {
@@ -189,11 +190,21 @@ function strings(v: unknown, at: string): string[] {
 	return list(v, at).map((x, i) => str(x, `${at}[${i}]`));
 }
 
-/** A folder path that is not empty and not the root: "" or "." would scan the whole vault. */
+/** Folder paths that name a folder below the root: "", ".", "/", ".." or "a/.." would scan the whole vault or above it. */
 function folders(v: unknown, at: string): string[] {
 	const out = strings(v, at);
-	out.forEach((p, i) => ['', '.', '/'].includes(p.trim()) && fail(`${at}[${i}] must name a folder.`));
+	out.forEach((p, i) => namesFolder(p) || fail(`${at}[${i}] must name a folder.`));
 	return out;
+}
+
+function namesFolder(path: string): boolean {
+	let depth = 0;
+	for (const part of path.trim().split(/[\\/]+/)) {
+		if (part === '' || part === '.') continue;
+		depth += part === '..' ? -1 : 1;
+		if (depth < 0) return false;
+	}
+	return depth > 0;
 }
 
 function num(v: unknown, at: string): number {

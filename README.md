@@ -37,7 +37,7 @@ Change the fonts Obsidian uses, either broadly or one style at a time. Pick from
 
 ## Export and import settings
 
-1. Select **Export** next to **Back up settings** (or run **Font Tailor: Export settings** from the command palette). The plugin writes a new `font-tailor-settings-YYYY-MM-DD-HH-mm-ss.json` to the vault root, so an older export is never replaced.
+1. Select **Export** next to **Back up settings** (or run **Font Tailor: Export settings** from the command palette). The plugin writes a new `font-tailor-settings-YYYY-MM-DD-HH-mm-ss-SSS.json` to the vault root, with milliseconds, so an older export is never replaced. A second Import while one is still open is refused.
 2. To restore, select **Import** (or run **Font Tailor: Import settings**) and choose the file. The list shows the JSON files whose name starts with `font-tailor-settings-`, newest first. After you confirm **Replace**, the imported settings replace the current slots, languages, font sources and toggles; the notice offers Undo. Undo works only for the latest change: once you import, reset or change a setting again, older Undo buttons do nothing.
 
 The file holds a `format` name, a `version` number and the `settings`. Import checks the whole file before it changes anything. `format`, `version`, `settings`, `slots` and `fonts` are required, and every font a slot uses must have an entry in `fonts`. A file that is not valid JSON, is not a Font Tailor settings file, was made by a newer plugin version, misses a required field or has a value of the wrong type is refused with a notice, and the settings stay as they were. When an optional setting (`scripts`, `sources`, `matchXHeight`, `forceFonts`) is missing, import returns it to its default. Unknown fields are ignored.
@@ -84,7 +84,7 @@ The requests contain only font family names, weights, styles and subsets. Nothin
 - `<config folder>/plugins/font-tailor/catalog.json`: the cached Google Fonts list.
 - `<config folder>/plugins/font-tailor/data.json`: settings.
 - `fonts/` in the vault root: font files you import.
-- `font-tailor-settings-YYYY-MM-DD-HH-mm-ss.json` in the vault root: settings you export.
+- `font-tailor-settings-YYYY-MM-DD-HH-mm-ss-SSS.json` in the vault root: settings you export.
 
 `<config folder>` is usually `.obsidian`. Downloaded and imported files stay in the vault after you remove an override or disable the plugin. Delete downloaded fonts no slot uses in **Settings → Font Tailor → Downloaded fonts**; delete imported files by hand.
 
