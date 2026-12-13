@@ -2,7 +2,7 @@
 // Runtime imports keep .ts so node --experimental-strip-types can run the tests; type imports are erased.
 import { type Changes, nothingChanged } from './changes.ts';
 import { SCRIPTS } from './scripts.ts';
-import { SIZE_MAX, SIZE_MIN, SLOT_IDS, type FontInfo, type SlotId, type SlotValue, type SlotValues } from './slots.ts';
+import { SIZE_MAX, SIZE_MIN, SLOT_IDS, type FontInfo, type LocalFile, type SlotId, type SlotValue, type SlotValues } from './slots.ts';
 
 /** Marks the file as ours. */
 export const BACKUP_FORMAT = 'font-tailor-settings';
@@ -11,7 +11,8 @@ export const BACKUP_VERSION = 1;
 
 /**
  * The settings a backup holds. Downloaded files, imported file paths and the preview state stay out: they belong to the vault.
- * Font sources stay out too: their folders are paths on one device. Older files that still have `sources` import with it ignored.
+ * Font sources stay out too: they are in the plugin settings, which sync with the vault, but their device folders are
+ * paths that exist only on some devices. Older files that still have `sources` import with it ignored.
  */
 export interface Backup {
 	slots: SlotValues;
@@ -32,12 +33,15 @@ export function collectBackup(data: Backup): Backup {
 		slots: structuredClone(data.slots),
 		fonts: Object.fromEntries(Object.entries(data.fonts).filter(([family]) => used.has(family)).map(([k, v]) => [k, structuredClone(v)])),
 	};
+	// The import mark belongs to this vault's settings, not to the file: the next import sets it again.
+	for (const f of Object.values(out.fonts)) delete f.imported;
 	for (const k of OPTIONAL) if (data[k] !== undefined) Object.assign(out, { [k]: structuredClone(data[k]) });
 	return out;
 }
 
 /** Everything Undo needs: the backed-up settings plus all stored font info, not only the fonts in use. */
 export function takeSnapshot(data: Backup): Backup {
+	// All stored font info, import marks included, so Undo puts them back too.
 	return { ...collectBackup(data), fonts: structuredClone(data.fonts) };
 }
 
@@ -119,10 +123,15 @@ export function parseBackup(text: string): Backup {
 	return out;
 }
 
-/** Replaces the backed-up part of `data` with the backup. Font info of other families stays. */
+/** Replaces the backed-up part of `data` with the backup. Font info of other families stays. Vault and folder fonts from the file are marked as imported. */
 export function applyBackup(data: Backup, backup: Backup): void {
 	data.slots = structuredClone(backup.slots);
-	data.fonts = { ...data.fonts, ...structuredClone(backup.fonts) };
+	const fonts = structuredClone(backup.fonts);
+	for (const f of Object.values(fonts)) {
+		if (f.source === 'vault' || f.source === 'folder') f.imported = true;
+		else delete f.imported;
+	}
+	data.fonts = { ...data.fonts, ...fonts };
 	for (const k of OPTIONAL) {
 		if (backup[k] === undefined) delete data[k];
 		else Object.assign(data, { [k]: structuredClone(backup[k]) });
@@ -232,6 +241,22 @@ export function checkFontFiles(backup: Backup, folders: FontFolders, path: PathF
 			}
 		}
 	}
+}
+
+/**
+ * Reads the files of a vault or folder font with `read`, or returns null without reading any. A font set up on this
+ * device is always read, even from a folder no longer under Font sources. A font from an imported settings file is
+ * read only while every file is inside the Font sources as they are now, checked like Import does, links resolved again.
+ */
+export function readLocalFont<T>(info: FontInfo, folders: FontFolders, path: PathFns, read: (file: LocalFile) => T): T[] | null {
+	if (info.imported) {
+		try {
+			checkFontFiles({ slots: {}, fonts: { [info.family]: info } }, folders, path);
+		} catch {
+			return null;
+		}
+	}
+	return (info.files ?? []).map(read);
 }
 
 /** True when `file` is below `dir`, both canonical. Outside only when the first segment is "..": a name like "..font.ttf" is inside. */

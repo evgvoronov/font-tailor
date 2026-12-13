@@ -114,7 +114,7 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		);
 		new Setting(left)
 			.setName('Back up settings')
-			.setDesc('Save the fonts, sizes, languages and toggles to a JSON file in the vault, or load them from one. Font sources stay on this device.')
+			.setDesc('Save the fonts, sizes, languages and toggles to a JSON file in the vault, or load them from one. Font sources are not in the file.')
 			.addButton((b) => b.setButtonText('Export').onClick(() => void exportSettings(this.plugin)))
 			.addButton((b) => b.setButtonText('Import').onClick(() => importSettings(this.plugin)));
 		this.downloads = new DownloadsSection(left.createDiv(), this.plugin);

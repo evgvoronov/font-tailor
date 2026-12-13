@@ -83,6 +83,22 @@ export interface FontInfo {
 	files?: LocalFile[];
 	/** WOFF2 files whose scripts could not be read yet. */
 	unknownScripts?: boolean;
+	/** A vault or folder font that came from an imported settings file: its files are read only while they are inside Font sources. */
+	imported?: boolean;
+}
+
+/** The picker's unsaved preview, with the picker that made it. */
+export interface Draft {
+	slot: SlotId;
+	value: SlotValue;
+	font: FontInfo;
+	owner: object;
+}
+
+/** The draft after `owner` previews `value`, or ends its preview with null: a picker cannot end another picker's draft. */
+export function nextDraft(cur: Draft | null, owner: object, slot: SlotId, value: SlotValue | null, font?: FontInfo): Draft | null {
+	if (value && font) return { slot, value, font, owner };
+	return cur?.owner === owner ? null : cur;
 }
 
 export type FontLookup = (family: string) => FontInfo | undefined;

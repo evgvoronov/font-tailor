@@ -1,6 +1,6 @@
 import { Modal, Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss, fontStack } from './apply';
-import { Backup, restoreSnapshot, runImport, takeSnapshot } from './backup';
+import { Backup, readLocalFont, restoreSnapshot, runImport, takeSnapshot } from './backup';
 import { Changes, OnRollback, RollbackError, after, nothingChanged } from './changes';
 import { Download, deleteFamily, importFontFiles, revision, saveDownloads } from './fileFlows';
 import { exportSettings, importSettings } from './backupUi';
@@ -10,7 +10,7 @@ import { defaultScripts, keepsBlock } from './scripts';
 import { FONT_FILE, IMPORT_FOLDER, SourceSettings, defaultSources, measureScripts, nodeFs, pathFns, renders, scanDeviceFolders, scanSystem, scanVault } from './sources';
 import { readFontFile } from './fontfile';
 import { FontTailorSettingTab } from './settings';
-import { FontInfo, Resolved, SLOT_IDS, SlotId, SlotValue, SlotValues, exRatio, loadSlots, nearestWeight, OLD_INSTALLER, resolve, sizeAdjust, usedBy } from './slots';
+import { Draft, FontInfo, Resolved, SLOT_IDS, SlotId, SlotValue, SlotValues, exRatio, loadSlots, nearestWeight, nextDraft, OLD_INSTALLER, resolve, sizeAdjust, usedBy } from './slots';
 
 interface Data {
 	slots: SlotValues;
@@ -51,7 +51,7 @@ export default class FontTailorPlugin extends Plugin {
 	/** x-height / font-size per font and style, measured in the main window; NaN when it could not be. */
 	private ratios = new Map<string, number>();
 	/** A slot value the picker shows live while its size slider moves; not saved. */
-	private draft: { slot: SlotId; value: SlotValue; font: FontInfo } | null = null;
+	private draft: Draft | null = null;
 	private warnedOldInstaller = false;
 	/** All changes to `data` go through this queue, in order; it also tracks which Undo still works. */
 	private changes = new Changes(() => this.data, (d) => this.saveData(d));
@@ -111,8 +111,10 @@ export default class FontTailorPlugin extends Plugin {
 	}
 
 	/** Shows `value` in `slot` everywhere without saving it; null ends the preview. */
-	previewSlot(slot: SlotId, value: SlotValue | null, font?: FontInfo): void {
-		this.draft = value && font ? { slot, value, font } : null;
+	previewSlot(owner: object, slot: SlotId, value: SlotValue | null, font?: FontInfo): void {
+		const next = nextDraft(this.draft, owner, slot, value, font);
+		if (next === this.draft) return;
+		this.draft = next;
 		this.applyFonts();
 		this.onChange?.();
 	}
@@ -130,6 +132,9 @@ export default class FontTailorPlugin extends Plugin {
 			this.data.sources = sources;
 			this.local = null;
 		});
+		// Fonts from an imported settings file whose files are no longer inside Font sources stop being used now.
+		this.buffers.clear();
+		this.applyFonts();
 		await this.getLocalFonts();
 		this.onChange?.();
 	}
@@ -159,14 +164,16 @@ export default class FontTailorPlugin extends Plugin {
 		}
 		const all = [...vault, ...folders, ...system];
 		// Keep stored entries of fonts in use up to date (new weights, moved files).
+		// The import mark stays: a refreshed entry of an imported font is still read only inside Font sources.
+		const fresh = (f: FontInfo): FontInfo => (this.data.fonts[f.family]?.imported ? { ...f, imported: true } : f);
 		const stale = (f: FontInfo) => {
 			const used = this.data.fonts[f.family];
-			return !!used && used.source === f.source && (used.origin ?? f.origin) === f.origin && JSON.stringify(used) !== JSON.stringify(f);
+			return !!used && used.source === f.source && (used.origin ?? f.origin) === f.origin && JSON.stringify(used) !== JSON.stringify(fresh(f));
 		};
 		if (all.some(stale)) {
 			// A background refresh: it must not retire the Undo of the user's last change.
 			await this.change(() => {
-				for (const f of all.filter(stale)) this.data.fonts[f.family] = f;
+				for (const f of all.filter(stale)) this.data.fonts[f.family] = fresh(f);
 			}, { retire: false });
 			this.applyFonts();
 		}
@@ -195,13 +202,19 @@ export default class FontTailorPlugin extends Plugin {
 		return added.length;
 	}
 
-	/** Font sources for the faces of a vault or folder font; src is null when the file is not on this device. */
-	localFaces(info: FontInfo): { src: string | ArrayBuffer | null; d: { style: string; weight: string; range: string } }[] {
-		return (info.files ?? []).map((file) => ({
+	/**
+	 * Font sources for the faces of a vault or folder font; src is null when the file is not on this device. Null when
+	 * the font came from an imported settings file and its files are not inside Font sources now: nothing is read then.
+	 */
+	localFaces(info: FontInfo): { src: string | ArrayBuffer | null; d: { style: string; weight: string; range: string } }[] | null {
+		return readLocalFont(info, this.sources, pathFns(this.app), (file) => ({
 			src: info.source === 'vault' ? `url("${this.app.vault.adapter.getResourcePath(file.path)}")` : this.readDeviceFile(file.path),
 			d: { style: file.italic ? 'italic' : 'normal', weight: String(file.weight), range: '' },
 		}));
 	}
+
+	/** Imported fonts already reported as outside Font sources, so the notice comes once until they are allowed again. */
+	private refused = new Set<string>();
 
 	/** Bytes on disk per downloaded Google family. */
 	async diskSizes(): Promise<Map<string, number>> {
@@ -419,7 +432,17 @@ export default class FontTailorPlugin extends Plugin {
 				if (!nodeFs()) this.missing.set(family, 'Installed on another device');
 				else if (!renders(main, family, 'abcdefghijklmnopqrstuvwxyz')) this.missing.set(family, 'Not installed on this device');
 			} else if (info) {
-				for (const { src, d } of this.localFaces(info)) {
+				const faces = this.localFaces(info);
+				if (!faces) {
+					this.missing.set(family, 'Imported from a settings file, and its files are not in a folder under Font sources on this device');
+					if (!this.refused.has(family)) {
+						this.refused.add(family);
+						new Notice(`Font Tailor: "${family}" came from an imported settings file, and its files are not in a folder under Font sources on this device, so it is not used. Add its folder to Font sources to use it.`, 10000);
+					}
+					continue;
+				}
+				this.refused.delete(family);
+				for (const { src, d } of faces) {
 					if (!src) {
 						this.missing.set(family, nodeFs() ? 'File not found on this device' : 'Added on another device');
 						continue;

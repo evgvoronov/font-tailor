@@ -141,7 +141,7 @@ export class FontPicker extends Modal {
 	}
 
 	onClose(): void {
-		if (this.drafting) this.plugin.previewSlot(this.slot, null);
+		if (this.drafting) this.plugin.previewSlot(this, this.slot, null);
 		this.rowObserver?.disconnect();
 		this.moreObserver?.disconnect();
 		this.contentEl.empty();
@@ -318,7 +318,7 @@ export class FontPicker extends Modal {
 	private loadPreview(f: FontInfo, weights: number[]): void {
 		if (f.source === 'system') return;
 		if (f.source && f.source !== 'google') {
-			this.plugin.preview.loadLocal(this.contentEl.doc, f.family, this.plugin.localFaces(f));
+			this.plugin.preview.loadLocal(this.contentEl.doc, f.family, this.plugin.localFaces(f) ?? []);
 			return;
 		}
 		const scripts = this.plugin.scripts;
@@ -415,7 +415,7 @@ export class FontPicker extends Modal {
 			el.createSpan({ text: f.italics.length ? `No italic at ${this.weight}. Obsidian would slant it.` : 'No true italic. Obsidian would slant the upright.' });
 		}
 		this.renderSize(el);
-		if (this.drafting) this.plugin.previewSlot(this.slot, this.value(f), f);
+		if (this.drafting) this.plugin.previewSlot(this, this.slot, this.value(f), f);
 		if ((f.source ?? 'google') === 'google') {
 			const note = el.createSpan({ cls: 'ft-download-note' });
 			const t = tuple(this.weight, this.italic && f.italics.includes(this.weight));
@@ -443,7 +443,7 @@ export class FontPicker extends Modal {
 		const preview = () => {
 			show();
 			this.drafting = true;
-			if (this.sel) this.plugin.previewSlot(this.slot, this.value(this.sel), this.sel);
+			if (this.sel) this.plugin.previewSlot(this, this.slot, this.value(this.sel), this.sel);
 		};
 		show();
 		slider.sliderEl.addEventListener('input', () => {
@@ -475,6 +475,7 @@ export class FontPicker extends Modal {
 		this.close();
 		const change = this.plugin.changeSlots((s) => (s[this.slot] = value), `${SLOTS[this.slot].name}: ${f.family} ${styleName(value.weight, value.italic)}${value.size ? `, ${Math.round(value.size * 100)}%` : ''}`, f);
 		// The draft shows the new value until the change is stored, so ending it then shows no flash of the old one.
-		void (drafting ? change.finally(() => this.plugin.previewSlot(this.slot, null)) : change);
+		// Only this picker's draft ends: a picker opened meanwhile keeps its own.
+		void (drafting ? change.finally(() => this.plugin.previewSlot(this, this.slot, null)) : change);
 	}
 }

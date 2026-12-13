@@ -5,8 +5,9 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BACKUP_FORMAT, BACKUP_PREFIX, BACKUP_VERSION, type Backup, applyBackup, checkFontFiles, collectBackup, importCandidates, exportFileName, parseBackup, restoreSnapshot, serializeBackup, takeSnapshot, toggleValues } from '../src/backup.ts';
+import { BACKUP_FORMAT, BACKUP_PREFIX, BACKUP_VERSION, type Backup, applyBackup, checkFontFiles, collectBackup, importCandidates, exportFileName, parseBackup, readLocalFont, restoreSnapshot, serializeBackup, takeSnapshot, toggleValues } from '../src/backup.ts';
 import { LatestUndo, OneAtATime, overrideCount, overridesText } from '../src/confirm.ts';
+import { type FontInfo, nextDraft } from '../src/slots.ts';
 
 const lora = { family: 'Lora', category: 'serif', subsets: ['latin', 'cyrillic'], weights: [400, 700], italics: [400] };
 const mine = { family: 'Mine', category: 'sans-serif', subsets: ['latin'], weights: [400], italics: [], source: 'vault' as const, origin: 'fonts', files: [{ path: 'fonts/Mine.ttf', weight: 400, italic: false }] };
@@ -48,7 +49,8 @@ void test('export, reset all, import gives back the same fonts, sizes and langua
 	assert.deepEqual(data.scripts, saved.scripts);
 	assert.equal(data.matchXHeight, false);
 	assert.equal(data.forceFonts, true);
-	assert.deepEqual(data.fonts.Mine, mine);
+	// The vault font came from the file, so it is marked as imported.
+	assert.deepEqual(data.fonts.Mine, { ...mine, imported: true });
 	// Font info of other families is kept.
 	assert.ok(data.fonts.Unused);
 });
@@ -314,6 +316,82 @@ void test('a vault font reached through a symlink or junction out of its vault f
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+});
+
+void test('import marks vault and folder fonts; the mark stays out of the export and comes back with Undo', () => {
+	const dev = { ...mine, family: 'Dev', source: 'folder' as const, origin: '/f', files: [{ path: '/f/Dev.ttf', weight: 400, italic: false }] };
+	const data: Backup = { slots: {}, fonts: { Own: { ...mine, family: 'Own' } } };
+	const before = takeSnapshot(data);
+	applyBackup(data, { slots: { text: { family: 'Mine', weight: 400, italic: false }, interface: { family: 'Lora', weight: 400, italic: false }, mono: { family: 'Dev', weight: 400, italic: false } }, fonts: { Mine: mine, Lora: lora, Dev: dev } });
+	assert.equal(data.fonts.Mine?.imported, true);
+	assert.equal(data.fonts.Dev?.imported, true);
+	assert.equal(data.fonts.Lora?.imported, undefined);
+	// A font set up here before the import keeps working as before.
+	assert.equal(data.fonts.Own?.imported, undefined);
+	assert.equal(serializeBackup(data).includes('imported'), false);
+	const after = takeSnapshot(data);
+	restoreSnapshot(data, before);
+	assert.equal(data.fonts.Mine, undefined);
+	restoreSnapshot(data, after);
+	assert.equal(data.fonts.Mine?.imported, true);
+});
+
+void test('a font from an imported settings file is read only while its files are inside Font sources now', () => {
+	const p = { ...path.posix, realpath: (x: string) => x, vaultRoot: null };
+	const reads: string[] = [];
+	const read = (f: { path: string }) => (reads.push(f.path), f.path);
+	const dev: FontInfo = { ...mine, family: 'Dev', source: 'folder', origin: '/home/me/fonts', files: [{ path: '/home/me/fonts/Dev.ttf', weight: 400, italic: false }] };
+	const both = { vaultFolders: ['fonts'], deviceFolders: ['/home/me/fonts'] };
+	const none = { vaultFolders: [], deviceFolders: [] };
+	assert.deepEqual(readLocalFont({ ...mine, imported: true }, both, p, read), ['fonts/Mine.ttf']);
+	assert.deepEqual(readLocalFont({ ...dev, imported: true }, both, p, read), ['/home/me/fonts/Dev.ttf']);
+	reads.length = 0;
+	// Their folders were removed from Font sources: nothing is read.
+	assert.equal(readLocalFont({ ...mine, imported: true }, none, p, read), null);
+	assert.equal(readLocalFont({ ...dev, imported: true }, none, p, read), null);
+	assert.equal(readLocalFont({ ...mine, imported: true }, none, null, read), null);
+	assert.deepEqual(reads, []);
+	// Fonts set up on this device work as before, also from a folder no longer under Font sources.
+	assert.deepEqual(readLocalFont(mine, none, p, read), ['fonts/Mine.ttf']);
+	assert.deepEqual(readLocalFont(dev, none, p, read), ['/home/me/fonts/Dev.ttf']);
+});
+
+void test('a font from an imported settings file is not read once a link in its folder points elsewhere', () => {
+	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ft-')));
+	try {
+		const allowed = path.join(root, 'allowed');
+		const outside = path.join(root, 'outside');
+		const link = path.join(allowed, 'sub');
+		fs.mkdirSync(path.join(allowed, 'real'), { recursive: true });
+		fs.mkdirSync(outside);
+		fs.writeFileSync(path.join(allowed, 'real', 'Dev.ttf'), 'x');
+		fs.writeFileSync(path.join(outside, 'Dev.ttf'), 'x');
+		fs.symlinkSync(path.join(allowed, 'real'), link, 'junction');
+		const real = { relative: (a: string, b: string) => path.relative(a, b), isAbsolute: (x: string) => path.isAbsolute(x), realpath: (x: string) => fs.realpathSync.native(x), vaultRoot: null };
+		const dev: FontInfo = { ...mine, family: 'Dev', source: 'folder', origin: allowed, files: [{ path: path.join(link, 'Dev.ttf'), weight: 400, italic: false }] };
+		const folders = { vaultFolders: [], deviceFolders: [allowed] };
+		const read = (f: { path: string }) => f.path;
+		assert.deepEqual(readLocalFont({ ...dev, imported: true }, folders, real, read), [path.join(link, 'Dev.ttf')]);
+		// The link now leads out of the folder: the same stored path is no longer read.
+		fs.rmSync(link, { recursive: false });
+		fs.symlinkSync(outside, link, 'junction');
+		assert.equal(readLocalFont({ ...dev, imported: true }, folders, real, read), null);
+		// A font set up on this device is read as before.
+		assert.deepEqual(readLocalFont(dev, folders, real, read), [path.join(link, 'Dev.ttf')]);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+void test('a picker that ends its preview leaves the draft of another open picker alone', () => {
+	const a = {};
+	const b = {};
+	const v = { family: 'Lora', weight: 400, italic: false };
+	const fromA = nextDraft(null, a, 'text', v, lora);
+	const fromB = nextDraft(fromA, b, 'headings', v, lora);
+	assert.equal(nextDraft(fromB, a, 'text', null), fromB);
+	assert.equal(nextDraft(fromB, b, 'headings', null), null);
+	assert.equal(nextDraft(fromA, a, 'text', null), null);
 });
 
 void test('Import lists every JSON file, our exports first, each group newest first', () => {
