@@ -530,27 +530,31 @@ export default class FontTailorPlugin extends Plugin {
 			const progress = new Notice(`Downloading ${family}…`, 0);
 			try {
 				const blocks = (await fetchBlocks(family, tuples)).filter((b) => keepsBlock(b.label, wanted));
-				const { faces, written, madeFolder } = await downloadBlocks(this.app.vault.adapter, this.fontsDir, family, blocks);
+				// Only files the settings record count as downloaded; anything else there is left over and is fetched again.
+				const recorded = new Set(Object.values(this.data.files).flatMap((f) => f.faces.map((x) => x.file)));
+				const { faces, written, madeFolder } = await downloadBlocks(this.app.vault.adapter, this.fontsDir, family, blocks, (file) => recorded.has(file));
 				got.set(family, { files: { tuples, scripts: wanted, faces }, written, madeFolder, rev });
 			} catch (e) {
 				console.error('Font Tailor: download failed', family, e);
 				new Notice(`Could not download ${family}. Check the connection. Font Tailor tries again on the next change or restart.`);
+				cleanupNotice(e);
 			} finally {
 				progress.hide();
 			}
 		}
 		if (!got.size) return;
-		await this.withNotice(saveDownloads(this.changes, this.app.vault.adapter, () => this.data.files, got, this.downloadRevs));
+		const left = await this.withNotice(saveDownloads(this.changes, this.app.vault.adapter, () => this.data.files, got, this.downloadRevs));
+		if (left.length) cleanupNotice(new RollbackError(null, left));
 		this.applyFonts();
 		this.onChange?.();
 	}
 }
 
-/** A separate notice when a failed change also could not put its files back, so the user knows the vault differs from the settings. */
+/** A separate notice when a failed change also could not put its files or the saved settings back, so the user knows the vault differs from the settings. */
 function cleanupNotice(e: unknown): void {
 	if (!(e instanceof RollbackError)) return;
 	const why = e.cleanup.map((x) => (x instanceof Error ? x.message : String(x))).join('; ');
-	new Notice(`Some font files or folders could not be put back as they were: ${why}`, 0);
+	new Notice(`Some font files, folders or saved settings could not be put back as they were: ${why}`, 0);
 }
 
 /** A notice with an Undo button. */

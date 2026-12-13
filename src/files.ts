@@ -44,7 +44,7 @@ export async function writeFiles(store: FileStore, files: Map<string, ArrayBuffe
 }
 
 /** Runs `undo` after `e` failed a step, then throws `e`, or a RollbackError if `undo` failed too. */
-async function putBack(e: unknown, undo: () => Promise<void>): Promise<never> {
+export async function putBack(e: unknown, undo: () => Promise<void>): Promise<never> {
 	try {
 		await undo();
 	} catch (err) {

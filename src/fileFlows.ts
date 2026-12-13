@@ -2,8 +2,8 @@
 // family and its Undo, saving finished downloads. The plugin calls these with the vault adapter; the test
 // calls the same functions with a fake one. A failed save puts files and folders back as they were.
 // No Obsidian imports.
-import type { Changes, OnRollback } from './changes.ts';
-import { type FileStore, removeAll, removeFiles, writeFiles } from './files.ts';
+import { type Changes, type OnRollback, RollbackError } from './changes.ts';
+import { type FileStore, putBack, removeAll, removeFiles, writeFiles } from './files.ts';
 
 export interface FolderStore extends FileStore {
 	mkdir(path: string): Promise<void>;
@@ -76,11 +76,12 @@ export function importFontFiles<D extends object>(
 				try {
 					await store.writeBinary(target, buf);
 				} catch (e) {
-					await removeAll(store, [target]).catch((err: unknown) => console.error('Font Tailor: remove partial file', target, err));
-					throw e;
+					// A RollbackError if the partial file cannot be removed: that fails the whole import below.
+					await putBack(e, () => removeAll(store, [target]));
 				}
 				added.push(target);
 			} catch (e) {
+				if (e instanceof RollbackError) throw e;
 				skipped.push({ name: f.name, reason: e instanceof Error ? e.message : String(e) });
 			}
 		}
@@ -133,28 +134,26 @@ export async function deleteFamily<D extends object, F extends { faces: { file: 
 }
 
 /**
- * Writes downloaded files into `folder`, creating it if missing. A file already there is kept and not fetched.
- * If a fetch or write fails, the files this call wrote and the folder it created are removed (a failed
- * cleanup is only logged) and the error is rethrown.
+ * Writes downloaded files into `folder`, creating it if missing. A file already there is kept and not fetched
+ * if `trusted` says the settings record it; any other file there (left by a failed download) is fetched and
+ * overwritten. If a fetch or write fails, the files this call wrote and the folder it created are removed and
+ * the error is rethrown, as a RollbackError if that cleanup failed too.
  */
-export async function downloadFiles(store: FolderStore, folder: string, files: { file: string; get: () => Promise<ArrayBuffer> }[]): Promise<{ written: string[]; madeFolder: string | null }> {
+export async function downloadFiles(store: FolderStore, folder: string, files: { file: string; get: () => Promise<ArrayBuffer> }[], trusted: (file: string) => boolean): Promise<{ written: string[]; madeFolder: string | null }> {
 	const made = await makeFolder(store, folder);
 	const written: string[] = [];
 	try {
 		for (const f of files) {
-			if (await store.exists(f.file)) continue;
+			if (trusted(f.file) && (await store.exists(f.file))) continue;
 			const buf = await f.get();
 			written.push(f.file);
 			await store.writeBinary(f.file, buf);
 		}
 	} catch (e) {
-		try {
+		await putBack(e, async () => {
 			await removeAll(store, written);
 			if (made) await removeIfEmpty(store, folder);
-		} catch (err) {
-			console.error('Font Tailor: clean up failed download', folder, err);
-		}
-		throw e;
+		});
 	}
 	return { written, madeFolder: made ? folder : null };
 }
@@ -165,6 +164,7 @@ export async function downloadFiles(store: FolderStore, folder: string, files: {
  */
 export interface Download<F> {
 	files: F;
+	/** Files this download wrote, including ones it overwrote because the settings did not record them. */
 	written: string[];
 	madeFolder: string | null;
 	rev: number;
@@ -173,24 +173,31 @@ export interface Download<F> {
 /**
  * Records finished downloads in one background change; if it cannot be saved, their new files and folders are
  * removed. A download whose family was deleted after it started is not recorded: its new files and folder are
- * removed (a failure there is only logged) and its entry is left as it is.
+ * removed and its entry is left as it is. Returns the errors of that removal, each naming its path, for the
+ * caller to report; the other downloads are still recorded, and a file left behind is not trusted by the next
+ * download, which overwrites it.
  */
-export function saveDownloads<D extends object, F>(changes: Changes<D>, store: FolderStore, files: () => Record<string, F>, got: Map<string, Download<F>>, revs: Revisions): Promise<void> {
+export function saveDownloads<D extends object, F>(changes: Changes<D>, store: FolderStore, files: () => Record<string, F>, got: Map<string, Download<F>>, revs: Revisions): Promise<Error[]> {
 	return changes.run(async (_, onRollback) => {
+		const left: Error[] = [];
+		const attempt = async (path: string, step: () => Promise<void>) => {
+			try {
+				await step();
+			} catch (e) {
+				left.push(new Error(`"${path}": ${e instanceof Error ? e.message : String(e)}`));
+			}
+		};
 		for (const [family, d] of got) {
 			const made = d.madeFolder;
 			if (d.rev !== revision(revs, family)) {
-				try {
-					await removeAll(store, d.written);
-					if (made) await removeIfEmpty(store, made);
-				} catch (e) {
-					console.error('Font Tailor: remove outdated download', family, e);
-				}
+				for (const p of d.written) await attempt(p, () => removeAll(store, [p]));
+				if (made) await attempt(made, () => removeIfEmpty(store, made));
 				continue;
 			}
 			if (made) onRollback(() => removeIfEmpty(store, made));
 			onRollback(() => removeAll(store, d.written));
 			files()[family] = d.files;
 		}
+		return left;
 	}, { retire: false });
 }

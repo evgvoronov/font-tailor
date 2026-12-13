@@ -80,7 +80,7 @@ function slug(family: string): string {
  * faces, the files it wrote and the folder if it created it, so a failed save can remove them. If a download
  * fails, the files and folder it created are removed before the error is rethrown.
  */
-export async function downloadBlocks(adapter: DataAdapter, dir: string, family: string, blocks: Block[]): Promise<{ faces: Face[]; written: string[]; madeFolder: string | null }> {
+export async function downloadBlocks(adapter: DataAdapter, dir: string, family: string, blocks: Block[], trusted: (file: string) => boolean): Promise<{ faces: Face[]; written: string[]; madeFolder: string | null }> {
 	const folder = normalizePath(`${dir}/${slug(family)}`);
 	const faces: Face[] = [];
 	const files: { file: string; get: () => Promise<ArrayBuffer> }[] = [];
@@ -91,7 +91,7 @@ export async function downloadBlocks(adapter: DataAdapter, dir: string, family: 
 		files.push({ file, get: async () => (await requestUrl({ url: b.url })).arrayBuffer });
 		faces.push({ style: b.style, weight: b.weight, range: b.range, file, format: b.format });
 	}
-	return { faces, ...(await downloadFiles(adapter, folder, files)) };
+	return { faces, ...(await downloadFiles(adapter, folder, files, trusted)) };
 }
 
 /**

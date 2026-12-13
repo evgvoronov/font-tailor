@@ -7,7 +7,10 @@ import { LatestUndo } from './confirm.ts';
  * data.json always gets the newest state last. A change that offers Undo takes its Undo generation when
  * `run` is called, before any await, so a later change retires the older Undo even while saves are pending.
  */
-/** A change failed and some of its file steps could not be put back: `first` is the error that failed the change, `cleanup` the errors of the steps. */
+/**
+ * A change failed and something could not be put back: `first` is the error that failed the change, `cleanup`
+ * the errors of the steps that put things back (file steps, or writing the old settings back to disk).
+ */
 export class RollbackError extends Error {
 	readonly first: unknown;
 	readonly cleanup: unknown[];
@@ -40,6 +43,8 @@ export class Changes<D extends object> {
 	 * `live` stays true until the next change that retires Undo starts.
 	 * If `mutate` or the save fails, the data goes back to its state before this change, the steps given to
 	 * `onRollback` run newest first, and the error is rethrown (as a RollbackError if a step failed too); the next change still runs.
+	 * A save that fails may still have written the new state, so after a failed save the old state is saved again
+	 * before the file steps run; if that save fails too, it is one of the RollbackError's cleanup errors.
 	 * `retire: false` is for background updates (rescans, downloads) that must not cancel the user's Undo.
 	 */
 	run<T>(mutate: (live: () => boolean, onRollback: OnRollback) => T | Promise<T>, { retire = true } = {}): Promise<T> {
@@ -48,13 +53,22 @@ export class Changes<D extends object> {
 			const data = this.data();
 			const before = structuredClone(data);
 			const steps: (() => Promise<void>)[] = [];
+			let saving = false;
 			try {
 				const out = await mutate(live, (undo) => steps.push(undo));
+				saving = true;
 				await this.save(data);
 				return out;
 			} catch (e) {
 				restoreInPlace(data, before);
 				const failed: unknown[] = [];
+				if (saving) {
+					try {
+						await this.save(data);
+					} catch (err) {
+						failed.push(err);
+					}
+				}
 				for (const undo of steps.reverse()) {
 					try {
 						await undo();
