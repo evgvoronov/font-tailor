@@ -59,7 +59,7 @@ interface ReadOnlyFs {
 }
 interface Node {
 	fs: ReadOnlyFs;
-	path: { join(...parts: string[]): string };
+	path: { join(...parts: string[]): string; relative(from: string, to: string): string; isAbsolute(p: string): boolean };
 	home: string;
 	env: Record<string, string | undefined>;
 }

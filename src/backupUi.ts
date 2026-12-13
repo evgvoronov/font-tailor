@@ -1,8 +1,9 @@
 import { App, FuzzySuggestModal, Modal, Notice, TFile } from 'obsidian';
-import { BACKUP_PREFIX, exportFileName, parseBackup, serializeBackup } from './backup';
+import { checkDeviceFiles, exportFileName, importCandidates, parseBackup, serializeBackup } from './backup';
 import { OneAtATime } from './confirm';
 import { ConfirmModal } from './confirmModal';
 import type FontTailorPlugin from './main';
+import { nodeFs } from './sources';
 
 let exporting: Promise<void> | null = null;
 const importing = new OneAtATime();
@@ -47,13 +48,11 @@ async function writeExport(plugin: FontTailorPlugin): Promise<void> {
 	}
 }
 
-/** Lets the user pick an exported settings file, asks, then imports it. A bad file or a failed save changes nothing. */
+/** Lets the user pick a JSON file in the vault, asks, then imports it. A bad file or a failed save changes nothing. */
 export function importSettings(plugin: FontTailorPlugin): void {
-	const files = plugin.app.vault.getFiles()
-		.filter((f) => f.extension === 'json' && f.basename.startsWith(BACKUP_PREFIX))
-		.sort((a, b) => b.stat.mtime - a.stat.mtime);
+	const files = importCandidates(plugin.app.vault.getFiles());
 	if (!files.length) {
-		new Notice(`No exported settings in the vault. Import lists JSON files whose name starts with "${BACKUP_PREFIX}".`, 10000);
+		new Notice('No JSON files in the vault. Put an exported settings file in the vault, then import it.', 10000);
 		return;
 	}
 	// One import at a time: from choosing the file to the end of saving.
@@ -69,6 +68,7 @@ export function importSettings(plugin: FontTailorPlugin): void {
 			const text = await plugin.app.vault.read(file);
 			if (plugin.unloaded) return done();
 			backup = parseBackup(text);
+			checkDeviceFiles(backup, plugin.sources.deviceFolders, nodeFs()?.path ?? null);
 		} catch (e) {
 			fail(e);
 			return done();

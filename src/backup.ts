@@ -2,26 +2,27 @@
 // Runtime imports keep .ts so node --experimental-strip-types can run the tests; type imports are erased.
 import { SCRIPTS } from './scripts.ts';
 import { SIZE_MAX, SIZE_MIN, SLOT_IDS, type FontInfo, type SlotId, type SlotValue, type SlotValues } from './slots.ts';
-import type { SourceSettings } from './sources';
 
 /** Marks the file as ours. */
 export const BACKUP_FORMAT = 'font-tailor-settings';
 /** Raise when the meaning of a field changes; older plugins then refuse the file instead of misreading it. */
 export const BACKUP_VERSION = 1;
 
-/** The settings a backup holds. Downloaded files, imported file paths and the preview state stay out: they belong to the vault. */
+/**
+ * The settings a backup holds. Downloaded files, imported file paths and the preview state stay out: they belong to the vault.
+ * Font sources stay out too: their folders are paths on one device. Older files that still have `sources` import with it ignored.
+ */
 export interface Backup {
 	slots: SlotValues;
 	/** Unset means the default languages. */
 	scripts?: string[];
 	/** Font info of the families the slots use, so local fonts resolve before the catalog loads. */
 	fonts: Record<string, FontInfo>;
-	sources?: SourceSettings;
 	matchXHeight?: boolean;
 	forceFonts?: boolean;
 }
 
-const OPTIONAL = ['scripts', 'sources', 'matchXHeight', 'forceFonts'] as const;
+const OPTIONAL = ['scripts', 'matchXHeight', 'forceFonts'] as const;
 
 /** Copies the backed-up part of the settings. Font info is kept only for families a slot uses. */
 export function collectBackup(data: Backup): Backup {
@@ -47,6 +48,12 @@ export function restoreSnapshot(data: Backup, snap: Backup): void {
 
 /** Exports are named by date and time, so a new export never replaces an older one. */
 export const BACKUP_PREFIX = 'font-tailor-settings-';
+
+/** Files Import offers: every JSON file, our own exports first, each group newest first. */
+export function importCandidates<T extends { extension: string; basename: string; stat: { mtime: number } }>(files: T[]): T[] {
+	const ours = (f: T) => (f.basename.startsWith(BACKUP_PREFIX) ? 0 : 1);
+	return files.filter((f) => f.extension === 'json').sort((a, b) => ours(a) - ours(b) || b.stat.mtime - a.stat.mtime);
+}
 
 export function exportFileName(d: Date): string {
 	const p = (n: number, len = 2) => String(n).padStart(len, '0');
@@ -94,14 +101,6 @@ export function parseBackup(text: string): Backup {
 		if (!ids.length) fail('scripts must list at least one language.');
 		out.scripts = ids;
 	}
-	if (s.sources !== undefined) {
-		const src = obj(s.sources, 'sources');
-		out.sources = {
-			vaultFolders: folders(src.vaultFolders, 'sources.vaultFolders'),
-			deviceFolders: folders(src.deviceFolders, 'sources.deviceFolders'),
-			systemFonts: bool(src.systemFonts, 'sources.systemFonts'),
-		};
-	}
 	if (s.matchXHeight !== undefined) out.matchXHeight = bool(s.matchXHeight, 'matchXHeight');
 	if (s.forceFonts !== undefined) out.forceFonts = bool(s.forceFonts, 'forceFonts');
 	return out;
@@ -145,7 +144,10 @@ function fontInfo(v: unknown, at: string): FontInfo {
 	if (o.files !== undefined) {
 		out.files = list(o.files, `${at}.files`).map((f, i) => {
 			const fo = obj(f, `${at}.files[${i}]`);
-			return { path: str(fo.path, `${at}.files[${i}].path`), weight: weight(fo.weight, `${at}.files[${i}].weight`), italic: bool(fo.italic, `${at}.files[${i}].italic`) };
+			const path = str(fo.path, `${at}.files[${i}].path`);
+			// A vault font's file must stay inside the vault: no absolute path, no "..".
+			if (out.source === 'vault' && /^([\\/]|[a-z]:)|(^|[\\/])\.\.([\\/]|$)/i.test(path)) fail(`${at}.files[${i}].path must be a path inside the vault.`);
+			return { path, weight: weight(fo.weight, `${at}.files[${i}].weight`), italic: bool(fo.italic, `${at}.files[${i}].italic`) };
 		});
 	}
 	if ((out.source === 'vault' || out.source === 'folder') && !out.files?.length) fail(`${at}.files must list the font files.`);
@@ -159,6 +161,26 @@ function familyName(v: unknown, at: string): string {
 	if (!family.trim()) fail(`${at} is empty.`);
 	if (family === '__proto__') fail(`${at} is not a font name.`);
 	return family;
+}
+
+/** Path functions of Node's `path` module; null on mobile, where there is no file system access. */
+export type PathFns = { relative(from: string, to: string): string; isAbsolute(p: string): boolean } | null;
+
+/**
+ * Refuses a backup with a device-folder font whose files are outside the folders in Font sources on this device,
+ * so a settings file cannot make the plugin read other files from disk.
+ */
+export function checkDeviceFiles(backup: Backup, deviceFolders: string[], path: PathFns): void {
+	for (const [family, info] of Object.entries(backup.fonts)) {
+		if (info.source !== 'folder') continue;
+		for (const file of info.files ?? []) {
+			const inside = !!path && deviceFolders.some((dir) => {
+				const rel = path.relative(dir, file.path);
+				return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+			});
+			if (!inside) fail(`Font "${family}" uses "${file.path}", which is not in a folder under Font sources on this device. Add its folder there first.`);
+		}
+	}
 }
 
 /** What the two toggles show: Match x-height is on unless turned off, Override theme fonts is off unless turned on. */
@@ -188,23 +210,6 @@ function str(v: unknown, at: string): string {
 
 function strings(v: unknown, at: string): string[] {
 	return list(v, at).map((x, i) => str(x, `${at}[${i}]`));
-}
-
-/** Folder paths that name a folder below the root: "", ".", "/", ".." or "a/.." would scan the whole vault or above it. */
-function folders(v: unknown, at: string): string[] {
-	const out = strings(v, at);
-	out.forEach((p, i) => namesFolder(p) || fail(`${at}[${i}] must name a folder.`));
-	return out;
-}
-
-function namesFolder(path: string): boolean {
-	let depth = 0;
-	for (const part of path.trim().split(/[\\/]+/)) {
-		if (part === '' || part === '.') continue;
-		depth += part === '..' ? -1 : 1;
-		if (depth < 0) return false;
-	}
-	return depth > 0;
 }
 
 function num(v: unknown, at: string): number {

@@ -342,11 +342,10 @@ export default class FontTailorPlugin extends Plugin {
 	/** A notice whose Undo puts back `prev`; it does nothing once a later change has offered its own Undo. */
 	private offerUndo(message: string, prev: Backup): void {
 		this.notifyUndo(message, async () => {
-			const before = { sources: JSON.stringify(this.data.sources), fonts: this.data.fonts };
+			const before = this.data.fonts;
 			restoreSnapshot(this.data, prev);
 			// The snapshot can hold an older entry of a local font (moved files, new weights): scan again to refresh it.
-			const rescan = JSON.stringify(this.data.sources) !== before.sources
-				|| Object.values(this.data.fonts).some((f) => (f.source ?? 'google') !== 'google' && JSON.stringify(f) !== JSON.stringify(before.fonts[f.family]));
+			const rescan = Object.values(this.data.fonts).some((f) => (f.source ?? 'google') !== 'google' && JSON.stringify(f) !== JSON.stringify(before[f.family]));
 			await this.commit();
 			if (rescan) void this.getLocalFonts(true);
 		});
