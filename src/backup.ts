@@ -1,5 +1,6 @@
 // Settings export and import as JSON. No Obsidian imports, so the test can run it in plain Node.
 // Runtime imports keep .ts so node --experimental-strip-types can run the tests; type imports are erased.
+import { type Changes, nothingChanged } from './changes.ts';
 import { SCRIPTS } from './scripts.ts';
 import { SIZE_MAX, SIZE_MIN, SLOT_IDS, type FontInfo, type SlotId, type SlotValue, type SlotValues } from './slots.ts';
 
@@ -62,10 +63,15 @@ export function exportFileName(d: Date, n = 1): string {
 	return `${BACKUP_PREFIX}${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}${n > 1 ? `-${n}` : ''}.json`;
 }
 
-/** The export text, taken once every change started before it has finished (saved or rolled back). */
-export async function exportText(idle: () => Promise<void>, data: () => Backup): Promise<string> {
+/**
+ * The export text, taken once every change started before it has finished (saved or rolled back). It is checked
+ * the way Import checks a file, Font sources included, so the export never writes a file Import would refuse.
+ */
+export async function exportText(idle: () => Promise<void>, data: () => Backup, folders: () => FontFolders, path: PathFns): Promise<string> {
 	await idle();
-	return serializeBackup(data());
+	const text = serializeBackup(data());
+	checkFontFiles(parseBackup(text), folders(), path);
+	return text;
 }
 
 export function serializeBackup(data: Backup): string {
@@ -243,6 +249,19 @@ export function importBackup(data: Backup, backup: Backup, folders: FontFolders,
 	const prev = takeSnapshot(data);
 	applyBackup(data, backup);
 	return prev;
+}
+
+/**
+ * Import as one queued change: checks and applies the backup, then saves. Returns the snapshot for Undo and the
+ * Undo generation. Font sources are read when the change runs.
+ */
+export function runImport<D extends Backup>(changes: Changes<D>, data: () => D, backup: Backup, folders: () => FontFolders, path: PathFns): Promise<{ prev: Backup; live: () => boolean }> {
+	return changes.run((live) => ({ prev: importBackup(data(), backup, folders(), path), live }));
+}
+
+/** The notice for a failed import; it says nothing changed only when everything was put back. */
+export function importFailure(file: string, e: unknown): string {
+	return `Could not import "${file}". ${e instanceof Error ? e.message : String(e)}${nothingChanged(e)}`;
 }
 
 /** What the two toggles show: Match x-height is on unless turned off, Override theme fonts is off unless turned on. */

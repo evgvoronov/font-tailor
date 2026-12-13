@@ -22,6 +22,11 @@ export class RollbackError extends Error {
 	}
 }
 
+/** The end of a save-failure notice: " Nothing was changed." unless something could not be put back. */
+export function nothingChanged(e: unknown): string {
+	return e instanceof RollbackError ? '' : ' Nothing was changed.';
+}
+
 /** Registers a step that undoes a side effect outside the data (a file written or removed) if the change fails. */
 export type OnRollback = (undo: () => Promise<void>) => void;
 

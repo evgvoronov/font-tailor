@@ -1,7 +1,7 @@
 import { Modal, Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss, fontStack } from './apply';
-import { Backup, importBackup, restoreSnapshot, takeSnapshot } from './backup';
-import { Changes, OnRollback, RollbackError, after } from './changes';
+import { Backup, restoreSnapshot, runImport, takeSnapshot } from './backup';
+import { Changes, OnRollback, RollbackError, after, nothingChanged } from './changes';
 import { Download, deleteFamily, importFontFiles, revision, saveDownloads } from './fileFlows';
 import { exportSettings, importSettings } from './backupUi';
 import { loadCatalog } from './catalog';
@@ -222,6 +222,7 @@ export default class FontTailorPlugin extends Plugin {
 	async deleteDownload(family: string): Promise<void> {
 		const done = await this.withNotice(deleteFamily(this.changes, this.app.vault.adapter, () => this.data.files, family, () => !this.downloadUsers(family).length, this.downloadRevs));
 		if (!done) return;
+		if (done.left.length) cleanupNotice(new RollbackError(null, done.left));
 		this.estimates.clear();
 		this.onChange?.();
 		this.notifyUndo(`Deleted ${family}`, done.live, done.restore, () => {
@@ -307,11 +308,8 @@ export default class FontTailorPlugin extends Plugin {
 	 * fails, the settings in memory go back to what they were (nothing was applied yet) and the error is rethrown.
 	 */
 	async restore(backup: Backup, name: string): Promise<void> {
-		const { prev, live } = await this.changes.run((live) => {
-			// Checked again here: Font sources may have changed since the file was read.
-			const prev = importBackup(this.data, backup, this.sources, pathFns());
-			return { prev, live };
-		});
+		// Checked again in the change: Font sources may have changed since the file was read. The caller shows the failure notice.
+		const { prev, live } = await this.reportCleanup(runImport(this.changes, () => this.data, backup, () => this.sources, pathFns()));
 		this.local = null;
 		this.applied();
 		this.offerUndo(`Imported settings from ${name}`, prev, live);
@@ -327,9 +325,16 @@ export default class FontTailorPlugin extends Plugin {
 
 	/** The save-failure notices of `change`, for a change started by a file flow. */
 	private withNotice<T>(p: Promise<T>): Promise<T> {
-		return p.catch((e: unknown) => {
+		return this.reportCleanup(p.catch((e: unknown) => {
 			console.error('Font Tailor: save', e);
-			new Notice(`Could not save settings. ${e instanceof Error ? e.message : String(e)}${e instanceof RollbackError ? '' : ' Nothing was changed.'}`, 10000);
+			new Notice(`Could not save settings. ${e instanceof Error ? e.message : String(e)}${nothingChanged(e)}`, 10000);
+			throw e;
+		}));
+	}
+
+	/** On a failed change: the persistent notice for what could not be put back, and a redraw; then rethrows. */
+	private reportCleanup<T>(p: Promise<T>): Promise<T> {
+		return p.catch((e: unknown) => {
 			cleanupNotice(e);
 			this.onChange?.();
 			throw e;
@@ -516,6 +521,11 @@ export default class FontTailorPlugin extends Plugin {
 		this.syncing = after(this.syncing, () => this.syncNow());
 	}
 
+	/** Whether the settings record this file as downloaded; anything else on disk is left over and is fetched and written again. */
+	private recorded(file: string): boolean {
+		return Object.values(this.data.files).some((f) => f.faces.some((x) => x.file === file));
+	}
+
 	private async syncNow(): Promise<void> {
 		const scripts = this.scripts;
 		const got = new Map<string, Download<FamilyFiles>>();
@@ -530,21 +540,17 @@ export default class FontTailorPlugin extends Plugin {
 			const progress = new Notice(`Downloading ${family}…`, 0);
 			try {
 				const blocks = (await fetchBlocks(family, tuples)).filter((b) => keepsBlock(b.label, wanted));
-				// Only files the settings record count as downloaded; anything else there is left over and is fetched again.
-				const recorded = new Set(Object.values(this.data.files).flatMap((f) => f.faces.map((x) => x.file)));
-				const { faces, written, madeFolder } = await downloadBlocks(this.app.vault.adapter, this.fontsDir, family, blocks, (file) => recorded.has(file));
-				got.set(family, { files: { tuples, scripts: wanted, faces }, written, madeFolder, rev });
+				const { faces, folder, fetched } = await downloadBlocks(this.app.vault.adapter, this.fontsDir, family, blocks, (file) => this.recorded(file));
+				got.set(family, { files: { tuples, scripts: wanted, faces }, folder, fetched, rev });
 			} catch (e) {
 				console.error('Font Tailor: download failed', family, e);
 				new Notice(`Could not download ${family}. Check the connection. Font Tailor tries again on the next change or restart.`);
-				cleanupNotice(e);
 			} finally {
 				progress.hide();
 			}
 		}
 		if (!got.size) return;
-		const left = await this.withNotice(saveDownloads(this.changes, this.app.vault.adapter, () => this.data.files, got, this.downloadRevs));
-		if (left.length) cleanupNotice(new RollbackError(null, left));
+		await this.withNotice(saveDownloads(this.changes, this.app.vault.adapter, () => this.data.files, got, this.downloadRevs, (file) => this.recorded(file)));
 		this.applyFonts();
 		this.onChange?.();
 	}

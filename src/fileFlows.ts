@@ -94,7 +94,8 @@ export function importFontFiles<D extends object>(
 /**
  * Deletes a downloaded family's files and its entry, in one change: if it cannot be saved, the files are
  * written back. Returns the Undo generation and the restore step for the Undo, or null when there was
- * nothing to delete. The restore writes the files back (creating the folder if needed) and registers removing
+ * nothing to delete. Once saved, the family's folder is removed if empty; if that fails, the error (naming the
+ * folder) is in `left` for the caller to report, and the deletion stands. The restore writes the files back (creating the folder if needed) and registers removing
  * them, and the folder it created, if the Undo cannot be saved.
  */
 export async function deleteFamily<D extends object, F extends { faces: { file: string }[] }>(
@@ -104,7 +105,7 @@ export async function deleteFamily<D extends object, F extends { faces: { file: 
 	family: string,
 	canDelete: () => boolean,
 	revs: Revisions,
-): Promise<{ live: () => boolean; restore: (onRollback: OnRollback) => Promise<void> } | null> {
+): Promise<{ live: () => boolean; restore: (onRollback: OnRollback) => Promise<void>; left: Error[] } | null> {
 	const done = await changes.run(async (live, onRollback) => {
 		const entry = files()[family];
 		if (!entry || !canDelete()) return null;
@@ -117,13 +118,15 @@ export async function deleteFamily<D extends object, F extends { faces: { file: 
 	if (!done) return null;
 	const { entry, saved, live } = done;
 	const folder = entry.faces[0]?.file.split('/').slice(0, -1).join('/') ?? '';
+	const left: Error[] = [];
 	try {
 		if (folder) await removeIfEmpty(store, folder);
 	} catch (e) {
-		console.error('Font Tailor: remove folder', folder, e);
+		left.push(named(folder, e));
 	}
 	return {
 		live,
+		left,
 		restore: async (onRollback) => {
 			if (folder) await folderInChange(store, folder, onRollback);
 			await writeFiles(store, saved);
@@ -133,71 +136,53 @@ export async function deleteFamily<D extends object, F extends { faces: { file: 
 	};
 }
 
-/**
- * Writes downloaded files into `folder`, creating it if missing. A file already there is kept and not fetched
- * if `trusted` says the settings record it; any other file there (left by a failed download) is fetched and
- * overwritten. If a fetch or write fails, the files this call wrote and the folder it created are removed and
- * the error is rethrown, as a RollbackError if that cleanup failed too.
- */
-export async function downloadFiles(store: FolderStore, folder: string, files: { file: string; get: () => Promise<ArrayBuffer> }[], trusted: (file: string) => boolean): Promise<{ written: string[]; madeFolder: string | null }> {
-	const made = await makeFolder(store, folder);
-	const written: string[] = [];
-	try {
-		for (const f of files) {
-			if (trusted(f.file) && (await store.exists(f.file))) continue;
-			const buf = await f.get();
-			written.push(f.file);
-			await store.writeBinary(f.file, buf);
-		}
-	} catch (e) {
-		await putBack(e, async () => {
-			await removeAll(store, written);
-			if (made) await removeIfEmpty(store, folder);
-		});
-	}
-	return { written, madeFolder: made ? folder : null };
+/** An error that names the path it is about, for the cleanup notice. */
+function named(path: string, e: unknown): Error {
+	return new Error(`"${path}": ${e instanceof Error ? e.message : String(e)}`);
 }
 
 /**
- * A finished download: its entry, the files it wrote (never existing ones), its folder if it created it, and
- * the family's revision taken before the download started.
+ * Fetches the files a download needs; writes nothing. A file is skipped only if `recorded` says the settings
+ * record it and it is on disk; any other file there (left by a failed download) is fetched again.
  */
+export async function fetchFiles(store: FileStore, files: { file: string; get: () => Promise<ArrayBuffer> }[], recorded: (file: string) => boolean): Promise<Map<string, ArrayBuffer>> {
+	const fetched = new Map<string, ArrayBuffer>();
+	for (const f of files) {
+		if (recorded(f.file) && (await store.exists(f.file))) continue;
+		fetched.set(f.file, await f.get());
+	}
+	return fetched;
+}
+
+/** A fetched download: its entry, its folder, the bytes of the files to write, and the family's revision taken before it started. */
 export interface Download<F> {
 	files: F;
-	/** Files this download wrote, including ones it overwrote because the settings did not record them. */
-	written: string[];
-	madeFolder: string | null;
+	folder: string;
+	fetched: Map<string, ArrayBuffer>;
 	rev: number;
 }
 
 /**
- * Records finished downloads in one background change; if it cannot be saved, their new files and folders are
- * removed. A download whose family was deleted after it started is not recorded: its new files and folder are
- * removed and its entry is left as it is. Returns the errors of that removal, each naming its path, for the
- * caller to report; the other downloads are still recorded, and a file left behind is not trusted by the next
- * download, which overwrites it.
+ * Writes and records fetched downloads in one background change, so a deletion or its Undo cannot run between
+ * the writes and the record. A download whose family was deleted after it started (its revision moved on) writes
+ * nothing and is not recorded; the next sync starts over. Otherwise its files are written, except a file the
+ * settings record that is on disk at that moment; a file they do not record is overwritten. If a write or the
+ * save fails, the files written and the folders created are removed.
  */
-export function saveDownloads<D extends object, F>(changes: Changes<D>, store: FolderStore, files: () => Record<string, F>, got: Map<string, Download<F>>, revs: Revisions): Promise<Error[]> {
+export function saveDownloads<D extends object, F>(changes: Changes<D>, store: FolderStore, files: () => Record<string, F>, got: Map<string, Download<F>>, revs: Revisions, recorded: (file: string) => boolean): Promise<void> {
 	return changes.run(async (_, onRollback) => {
-		const left: Error[] = [];
-		const attempt = async (path: string, step: () => Promise<void>) => {
-			try {
-				await step();
-			} catch (e) {
-				left.push(new Error(`"${path}": ${e instanceof Error ? e.message : String(e)}`));
-			}
-		};
 		for (const [family, d] of got) {
-			const made = d.madeFolder;
-			if (d.rev !== revision(revs, family)) {
-				for (const p of d.written) await attempt(p, () => removeAll(store, [p]));
-				if (made) await attempt(made, () => removeIfEmpty(store, made));
-				continue;
+			if (d.rev !== revision(revs, family)) continue;
+			await folderInChange(store, d.folder, onRollback);
+			// Every path a write started on, partial files included; registered after the folder, so it runs first.
+			const written: string[] = [];
+			onRollback(() => removeAll(store, written));
+			for (const [path, buf] of d.fetched) {
+				if (recorded(path) && (await store.exists(path))) continue;
+				written.push(path);
+				await store.writeBinary(path, buf);
 			}
-			if (made) onRollback(() => removeIfEmpty(store, made));
-			onRollback(() => removeAll(store, d.written));
 			files()[family] = d.files;
 		}
-		return left;
 	}, { retire: false });
 }

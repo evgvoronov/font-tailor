@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import path from 'node:path';
-import { type Backup, exportText, importBackup, parseBackup, takeSnapshot } from '../src/backup.ts';
+import { type Backup, exportText, importBackup, importFailure, parseBackup, runImport, takeSnapshot } from '../src/backup.ts';
 import { Changes, RollbackError, after } from '../src/changes.ts';
 import { clearSlots, slotsToReset, userChanges } from '../src/confirm.ts';
-import { type FolderStore, type Revisions, deleteFamily, downloadFiles, importFontFiles, revision, saveDownloads } from '../src/fileFlows.ts';
+import { type FolderStore, type Revisions, deleteFamily, fetchFiles, importFontFiles, revision, saveDownloads } from '../src/fileFlows.ts';
 import { removeFiles, writeFiles } from '../src/files.ts';
 import type { SlotValues } from '../src/slots.ts';
 
@@ -222,7 +222,13 @@ function queue(data: FlowData) {
 	const held: (() => void)[] = [];
 	let hold = false;
 	let failNext = false;
+	let lateFails = 0;
 	const changes = new Changes(() => data, async (d) => {
+		if (lateFails > 0) {
+			lateFails--;
+			written.push(structuredClone(d));
+			throw new Error('write failed late');
+		}
 		if (failNext) {
 			failNext = false;
 			throw new Error('disk full');
@@ -243,6 +249,8 @@ function queue(data: FlowData) {
 			await nextTurn();
 		},
 		failNext: () => (failNext = true),
+		/** The next `n` saves write and then fail. */
+		failLate: (n: number) => (lateFails = n),
 	};
 }
 
@@ -395,7 +403,7 @@ void test('a file step that fails after its effect is still put back', async () 
 	assert.ok(!(early instanceof RollbackError));
 	assert.match(String(early), /write b failed/);
 	assert.deepEqual(w.names(), []);
-	// The same in an import (the file is skipped, nothing partial stays) and in a download.
+	// The same in an import (the file is skipped, nothing partial stays) and when saving a download.
 	const data: FlowData = { slots: {}, fonts: {}, imported: [] };
 	const q = queue(data);
 	const bytes = async () => new ArrayBuffer(1);
@@ -407,7 +415,9 @@ void test('a file step that fails after its effect is still put back', async () 
 	assert.deepEqual(t.names(), ['imp/a.ttf']);
 	assert.deepEqual(data.imported, ['imp/a.ttf']);
 	t.failOn('write', 'dl/b.woff2', true);
-	await assert.rejects(downloadFiles(t.fs, 'dl', [{ file: 'dl/a.woff2', get: bytes }, { file: 'dl/b.woff2', get: bytes }], () => true), /failed late/);
+	const fetched = new Map([['dl/a.woff2', new ArrayBuffer(1)], ['dl/b.woff2', new ArrayBuffer(1)]]);
+	const dl = { files: { faces: [] }, folder: 'dl', fetched, rev: 0 };
+	await assert.rejects(saveDownloads(q.changes, t.fs, () => ({}), new Map([['X', dl]]), new Map(), () => false), /failed late/);
 	assert.deepEqual(t.names(), ['imp/a.ttf']);
 	assert.deepEqual(t.dirs(), ['imp']);
 });
@@ -431,6 +441,7 @@ void test('deleting a font: if the settings cannot be saved, its files come back
 	assert.ok(data.files?.Lora);
 	const done = await del();
 	assert.ok(done);
+	assert.deepEqual(done.left, []);
 	assert.deepEqual(s.names(), ['other']);
 	assert.deepEqual(s.dirs(), ['f']);
 	assert.deepEqual(data.files, {});
@@ -518,50 +529,50 @@ void test('importing font files: one change; if it cannot be saved, only what th
 	assert.deepEqual(q.written.at(-1)?.imported, data.imported);
 });
 
-void test('downloads: a failed fetch removes what it wrote; a failed save after a download removes its new files and folder', async () => {
+/** A fetched download of `files` (all fetched) into `folder`, with the revision it started at. */
+const fetchedDownload = (folder: string, files: string[], rev = 0) => ({ files: family(...files), folder, fetched: new Map(files.map((f) => [f, new TextEncoder().encode(f).buffer])), rev });
+
+void test('downloads: fetching writes nothing; a failed save after the writes removes the new files and folder', async () => {
 	const s = store({ 'f/Kept/k.woff2': 'k' }, ['f', 'f/Kept']);
-	const data: FlowData = { slots: {}, fonts: {}, files: {} };
+	const data: FlowData = { slots: {}, fonts: {}, files: { Kept: family('f/Kept/k.woff2') } };
 	const q = queue(data);
 	const get = async () => new ArrayBuffer(1);
 	const broken = async (): Promise<ArrayBuffer> => {
 		throw new Error('offline');
 	};
-	await assert.rejects(downloadFiles(s.fs, 'f/Lora', [{ file: 'f/Lora/a.woff2', get }, { file: 'f/Lora/b.woff2', get: broken }], () => true), /offline/);
+	await assert.rejects(fetchFiles(s.fs, [{ file: 'f/Lora/a.woff2', get }, { file: 'f/Lora/b.woff2', get: broken }], recorded(data)), /offline/);
+	// A recorded file that is on disk is not fetched again.
+	const fetched = await fetchFiles(s.fs, [{ file: 'f/Kept/k.woff2', get: broken }, { file: 'f/Kept/n.woff2', get }], recorded(data));
+	assert.deepEqual([...fetched.keys()], ['f/Kept/n.woff2']);
 	assert.deepEqual(s.names(), ['f/Kept/k.woff2']);
-	assert.deepEqual(s.dirs(), ['f', 'f/Kept']);
-	// Two downloads succeed; one adds a file to a folder that was there, and an existing file is not fetched again.
-	const lora = await downloadFiles(s.fs, 'f/Lora', [{ file: 'f/Lora/a.woff2', get }], () => true);
-	const kept = await downloadFiles(s.fs, 'f/Kept', [{ file: 'f/Kept/k.woff2', get: broken }, { file: 'f/Kept/n.woff2', get }], () => true);
-	assert.deepEqual(lora, { written: ['f/Lora/a.woff2'], madeFolder: 'f/Lora' });
-	assert.deepEqual(kept, { written: ['f/Kept/n.woff2'], madeFolder: null });
 	const revs: Revisions = new Map();
-	const got = new Map([['Lora', { files: family('f/Lora/a.woff2'), ...lora, rev: 0 }], ['Kept', { files: family('f/Kept/k.woff2', 'f/Kept/n.woff2'), ...kept, rev: 0 }]]);
+	const got = new Map([['Lora', fetchedDownload('f/Lora', ['f/Lora/a.woff2'])], ['Kept', { files: family('f/Kept/k.woff2', 'f/Kept/n.woff2'), folder: 'f/Kept', fetched, rev: 0 }]]);
 	q.failNext();
-	await assert.rejects(saveDownloads(q.changes, s.fs, () => data.files!, got, revs), /disk full/);
+	await assert.rejects(saveDownloads(q.changes, s.fs, () => data.files!, got, revs, recorded(data)), /disk full/);
 	assert.deepEqual(s.names(), ['f/Kept/k.woff2']);
 	assert.deepEqual(s.dirs(), ['f', 'f/Kept']);
-	assert.deepEqual(data.files, {});
-	// Saved, the entries are kept and nothing is removed.
-	const again = await downloadFiles(s.fs, 'f/Lora', [{ file: 'f/Lora/a.woff2', get }], () => true);
-	await saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', { files: family('f/Lora/a.woff2'), ...again, rev: 0 }]]), revs);
-	assert.deepEqual(data.files, { Lora: family('f/Lora/a.woff2') });
-	assert.deepEqual(s.names(), ['f/Kept/k.woff2', 'f/Lora/a.woff2']);
+	assert.deepEqual(data.files, { Kept: family('f/Kept/k.woff2') });
+	// Saved: files written, entries recorded, the recorded file kept as it is.
+	await saveDownloads(q.changes, s.fs, () => data.files!, got, revs, recorded(data));
+	assert.deepEqual(data.files, { Kept: family('f/Kept/k.woff2', 'f/Kept/n.woff2'), Lora: family('f/Lora/a.woff2') });
+	assert.deepEqual(s.names(), ['f/Kept/k.woff2', 'f/Kept/n.woff2', 'f/Lora/a.woff2']);
+	assert.equal(s.text('f/Kept/k.woff2'), 'k');
 });
 
-void test('a download that started before Reset and Delete is not recorded when it finishes', async () => {
+void test('a download that started before Reset and Delete writes nothing when it finishes', async () => {
 	const s = store({ 'f/Lora/a.woff2': 'a' }, ['f', 'f/Lora']);
 	const data: FlowData = { slots: { text: slot('Lora') }, fonts: { Lora: lora }, files: { Lora: family('f/Lora/a.woff2') } };
 	const q = queue(data);
 	const revs: Revisions = new Map();
 	// A sync adds a style to Lora; its fetch is held.
 	let finish = () => {};
-	const fetched = new Promise<void>((r) => (finish = r));
+	const held = new Promise<void>((r) => (finish = r));
 	const rev = revision(revs, 'Lora');
-	const download = downloadFiles(s.fs, 'f/Lora', [{ file: 'f/Lora/a.woff2', get: async () => new ArrayBuffer(1) }, {
+	const fetching = fetchFiles(s.fs, [{ file: 'f/Lora/a.woff2', get: bytesOf('new a') }, {
 		file: 'f/Lora/b.woff2',
 		get: async () => {
-			await fetched;
-			return new ArrayBuffer(1);
+			await held;
+			return new TextEncoder().encode('b').buffer;
 		},
 	}], recorded(data));
 	// Meanwhile: Reset all, then Delete the font no slot uses now.
@@ -570,17 +581,65 @@ void test('a download that started before Reset and Delete is not recorded when 
 	});
 	assert.ok(await deleteFamily(q.changes, s.fs, () => data.files!, 'Lora', () => !Object.keys(data.slots).length, revs));
 	finish();
-	const d = await download;
-	assert.deepEqual(d.written, ['f/Lora/b.woff2']);
-	await saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', { files: family('f/Lora/a.woff2', 'f/Lora/b.woff2'), ...d, rev }]]), revs);
-	// The deletion stands: no entry pointing at deleted files, and the late file is gone.
+	const fetched = await fetching;
+	await saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', { files: family('f/Lora/a.woff2', 'f/Lora/b.woff2'), folder: 'f/Lora', fetched, rev }]]), revs, recorded(data));
+	// The deletion stands: no entry pointing at deleted files, and nothing was written.
 	assert.deepEqual(data.files, {});
 	assert.deepEqual(q.written.at(-1)?.files, {});
 	assert.deepEqual(s.names(), []);
 	// A download that starts after the deletion is recorded.
-	const next = await downloadFiles(s.fs, 'f/Lora', [{ file: 'f/Lora/a.woff2', get: async () => new ArrayBuffer(1) }], () => true);
-	await saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', { files: family('f/Lora/a.woff2'), ...next, rev: revision(revs, 'Lora') }]]), revs);
+	const next = fetchedDownload('f/Lora', ['f/Lora/a.woff2'], revision(revs, 'Lora'));
+	await saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', next]]), revs, recorded(data));
 	assert.deepEqual(data.files, { Lora: family('f/Lora/a.woff2') });
+});
+
+void test('a download that started before Delete and its Undo neither overwrites nor removes the restored files', async () => {
+	const s = store({ 'f/Lora/a.woff2': 'a' }, ['f', 'f/Lora']);
+	const data: FlowData = { slots: {}, fonts: {}, files: { Lora: family('f/Lora/a.woff2') } };
+	const q = queue(data);
+	const revs: Revisions = new Map();
+	// The old download fetches a.woff2 too (as if it was not recorded yet) and b.woff2; it is held.
+	let finish = () => {};
+	const held = new Promise<void>((r) => (finish = r));
+	const rev = revision(revs, 'Lora');
+	const fetching = fetchFiles(s.fs, [{ file: 'f/Lora/a.woff2', get: bytesOf('old a') }, {
+		file: 'f/Lora/b.woff2',
+		get: async () => {
+			await held;
+			return new TextEncoder().encode('old b').buffer;
+		},
+	}], () => false);
+	const done = await deleteFamily(q.changes, s.fs, () => data.files!, 'Lora', () => true, revs);
+	assert.ok(done);
+	await q.changes.undoIfLive(done.live, done.restore);
+	assert.deepEqual(data.files, { Lora: family('f/Lora/a.woff2') });
+	finish();
+	const fetched = await fetching;
+	await saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', { files: family('f/Lora/a.woff2', 'f/Lora/b.woff2'), folder: 'f/Lora', fetched, rev }]]), revs, recorded(data));
+	// The restored file is there with its own bytes, the entry is the restored one, the old download left nothing.
+	assert.deepEqual(s.names(), ['f/Lora/a.woff2']);
+	assert.equal(s.text('f/Lora/a.woff2'), 'a');
+	assert.deepEqual(data.files, { Lora: family('f/Lora/a.woff2') });
+	assert.deepEqual(q.written.at(-1)?.files, { Lora: family('f/Lora/a.woff2') });
+});
+
+void test('a download that started after Delete keeps a file its Undo restored meanwhile', async () => {
+	const s = store({ 'f/Lora/a.woff2': 'a' }, ['f', 'f/Lora']);
+	const data: FlowData = { slots: {}, fonts: {}, files: { Lora: family('f/Lora/a.woff2') } };
+	const q = queue(data);
+	const revs: Revisions = new Map();
+	const done = await deleteFamily(q.changes, s.fs, () => data.files!, 'Lora', () => true, revs);
+	assert.ok(done);
+	// The download starts after the deletion, so its revision is current; a.woff2 is not recorded, so it is fetched.
+	const rev = revision(revs, 'Lora');
+	const fetched = await fetchFiles(s.fs, [{ file: 'f/Lora/a.woff2', get: bytesOf('fetched a') }, { file: 'f/Lora/b.woff2', get: bytesOf('b') }], recorded(data));
+	assert.equal(fetched.size, 2);
+	await q.changes.undoIfLive(done.live, done.restore);
+	await saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', { files: family('f/Lora/a.woff2', 'f/Lora/b.woff2'), folder: 'f/Lora', fetched, rev }]]), revs, recorded(data));
+	// The restored file is recorded and on disk, so it is kept; only the new file is written.
+	assert.equal(s.text('f/Lora/a.woff2'), 'a');
+	assert.equal(s.text('f/Lora/b.woff2'), 'b');
+	assert.deepEqual(data.files, { Lora: family('f/Lora/a.woff2', 'f/Lora/b.woff2') });
 });
 
 void test('an import whose files are all refused changes nothing and leaves no folder', async () => {
@@ -632,7 +691,8 @@ void test('export waits for queued changes and writes what they saved', async ()
 		data.slots.mono = slot('Lora');
 	});
 	let text: string | null = null;
-	const exported = exportText(() => q.changes.idle(), () => data).then((t) => (text = t));
+	const folders = () => ({ vaultFolders: [], deviceFolders: [] });
+	const exported = exportText(() => q.changes.idle(), () => data, folders, null).then((t) => (text = t));
 	await nextTurn();
 	assert.equal(text, null);
 	await q.release();
@@ -643,37 +703,72 @@ void test('export waits for queued changes and writes what they saved', async ()
 	const failed = q.changes.run(() => {
 		data.slots.h2 = slot('Lora');
 	});
-	const after2 = await exportText(() => q.changes.idle(), () => data);
+	const after2 = await exportText(() => q.changes.idle(), () => data, folders, null);
 	await assert.rejects(failed, /disk full/);
 	assert.deepEqual(Object.keys(parseBackup(after2).slots), ['text', 'h1', 'mono']);
 });
 
+void test('export refuses settings that Import would refuse, Font sources included', async () => {
+	const mine = { ...lora, family: 'Mine', source: 'vault' as const, files: [{ path: 'fonts/Mine.ttf', weight: 400, italic: false }] };
+	const data: FlowData = { slots: { text: slot('Mine') }, fonts: { Mine: mine }, sources: { vaultFolders: ['fonts'], deviceFolders: [], systemFonts: true } };
+	const q = queue(data);
+	const folders = () => data.sources!;
+	assert.match(await exportText(() => q.changes.idle(), () => data, folders, null), /fonts\/Mine.ttf/);
+	// The folder is removed from Font sources (queued before the export): the export fails like the import would.
+	void q.changes.run(() => {
+		data.sources = { ...data.sources!, vaultFolders: [] };
+	});
+	await assert.rejects(exportText(() => q.changes.idle(), () => data, folders, null), /not in a folder under Font sources/);
+});
+
+void test('import: when the save and writing the old settings back both fail, the notice does not say nothing changed', async () => {
+	const data: FlowData = { slots: { text: slot('Lora') }, fonts: { Lora: lora }, sources: { vaultFolders: [], deviceFolders: [], systemFonts: true } };
+	const q = queue(data);
+	const backup: Backup = { slots: { h1: slot('Lora') }, fonts: { Lora: lora } };
+	const run = () => runImport(q.changes, () => data, backup, () => data.sources!, null);
+	q.failLate(2);
+	const err = await run().catch((e: unknown) => e);
+	assert.ok(err instanceof RollbackError);
+	// Memory is back; disk got the import, then the failed write back.
+	assert.deepEqual(Object.keys(data.slots), ['text']);
+	assert.deepEqual(q.written.map((d) => Object.keys(d.slots)), [['h1'], ['text']]);
+	assert.doesNotMatch(importFailure('a.json', err), /Nothing was changed/);
+	// One failed save that is written back: nothing changed, and the notice says so.
+	q.failLate(1);
+	const once = await run().catch((e: unknown) => e);
+	assert.ok(!(once instanceof RollbackError));
+	assert.match(importFailure('a.json', once), /^Could not import "a.json". write failed late Nothing was changed.$/);
+	// Saved: applied, with the snapshot for Undo.
+	const { prev } = await run();
+	assert.deepEqual(Object.keys(prev.slots), ['text']);
+	assert.deepEqual(Object.keys(data.slots), ['h1']);
+});
+
 const bytesOf = (text: string) => async () => new TextEncoder().encode(text).buffer;
 
-void test('a partial download that cannot be removed is reported, and the next sync downloads it again', async () => {
+void test('a partial download write that cannot be removed is reported, and the next sync writes it again', async () => {
 	const s = store({}, []);
 	const data: FlowData = { slots: {}, fonts: {}, files: {} };
 	const q = queue(data);
 	s.failOn('write', 'f/Lora/b.woff2', true);
 	s.failOn('remove', 'f/Lora/b.woff2');
-	const files = [{ file: 'f/Lora/a.woff2', get: bytesOf('A') }, { file: 'f/Lora/b.woff2', get: bytesOf('B') }];
-	const err = await downloadFiles(s.fs, 'f/Lora', files, recorded(data)).catch((e: unknown) => e);
+	const d = fetchedDownload('f/Lora', ['f/Lora/a.woff2', 'f/Lora/b.woff2']);
+	const save = () => saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', d]]), new Map(), recorded(data));
+	const err = await save().catch((e: unknown) => e);
 	assert.ok(err instanceof RollbackError);
 	assert.match(String(err.first), /write f\/Lora\/b.woff2 failed late/);
 	assert.match(String(err.cleanup[0]), /remove f\/Lora\/b.woff2 failed/);
-	// The partial file is still there.
+	// The partial file is still there, and nothing is recorded.
 	assert.deepEqual(s.names(), ['f/Lora/b.woff2']);
 	assert.equal(s.text('f/Lora/b.woff2'), '');
+	assert.deepEqual(data.files, {});
 	// Next sync: the settings do not record it, so it is fetched and overwritten, not taken as done.
 	s.heal();
-	const d = await downloadFiles(s.fs, 'f/Lora', files, recorded(data));
-	assert.deepEqual(d.written, ['f/Lora/a.woff2', 'f/Lora/b.woff2']);
-	assert.deepEqual(await saveDownloads(q.changes, s.fs, () => data.files!, new Map([['Lora', { files: family('f/Lora/a.woff2', 'f/Lora/b.woff2'), ...d, rev: 0 }]]), new Map()), []);
-	assert.equal(s.text('f/Lora/b.woff2'), 'B');
-	// A file the settings record is kept and not fetched again.
-	const again = await downloadFiles(s.fs, 'f/Lora', [{ file: 'f/Lora/b.woff2', get: bytesOf('X') }], recorded(data));
-	assert.deepEqual(again.written, []);
-	assert.equal(s.text('f/Lora/b.woff2'), 'B');
+	const again = await fetchFiles(s.fs, [{ file: 'f/Lora/b.woff2', get: bytesOf('B') }], recorded(data));
+	assert.deepEqual([...again.keys()], ['f/Lora/b.woff2']);
+	await save();
+	assert.equal(s.text('f/Lora/b.woff2'), 'f/Lora/b.woff2');
+	assert.deepEqual(data.files, { Lora: family('f/Lora/a.woff2', 'f/Lora/b.woff2') });
 });
 
 void test('an imported file whose partial copy cannot be removed fails the import instead of being skipped', async () => {
@@ -693,27 +788,32 @@ void test('an imported file whose partial copy cannot be removed fails the impor
 	assert.deepEqual(data.imported, []);
 });
 
-void test('an outdated download that cannot be removed is reported, and the other downloads are still recorded', async () => {
+void test('an outdated download leaves nothing to clean up, even when the save fails', async () => {
 	const s = store({}, ['f']);
 	const data: FlowData = { slots: {}, fonts: {}, files: {} };
 	const q = queue(data);
 	const revs: Revisions = new Map([['Lora', 1]]);
-	const old = await downloadFiles(s.fs, 'f/Lora', [{ file: 'f/Lora/a.woff2', get: bytesOf('a') }, { file: 'f/Lora/b.woff2', get: bytesOf('b') }], recorded(data));
-	const inter = await downloadFiles(s.fs, 'f/Inter', [{ file: 'f/Inter/i.woff2', get: bytesOf('i') }], recorded(data));
-	s.failOn('remove', 'f/Lora/a.woff2');
-	s.failOn('rmdir', 'f/Lora');
-	const left = await saveDownloads(q.changes, s.fs, () => data.files!, new Map([
-		['Lora', { files: family('f/Lora/a.woff2', 'f/Lora/b.woff2'), ...old, rev: 0 }],
-		['Inter', { files: family('f/Inter/i.woff2'), ...inter, rev: 0 }],
-	]), revs);
-	assert.deepEqual(left.map((e) => e.message.split(':')[0]), ['"f/Lora/a.woff2"']);
+	const got = new Map([['Lora', fetchedDownload('f/Lora', ['f/Lora/a.woff2'], 0)], ['Inter', fetchedDownload('f/Inter', ['f/Inter/i.woff2'], 0)]]);
+	q.failNext();
+	const err = await saveDownloads(q.changes, s.fs, () => data.files!, got, revs, recorded(data)).catch((e: unknown) => e);
+	// A plain save error: the outdated download wrote nothing, and Inter's files were removed again.
+	assert.ok(!(err instanceof RollbackError));
+	assert.deepEqual(s.names(), []);
+	assert.deepEqual(s.dirs(), ['f']);
+	await saveDownloads(q.changes, s.fs, () => data.files!, got, revs, recorded(data));
 	assert.deepEqual(data.files, { Inter: family('f/Inter/i.woff2') });
-	assert.deepEqual(s.names(), ['f/Inter/i.woff2', 'f/Lora/a.woff2']);
-	// A folder that is empty but cannot be removed is reported too.
-	const t = store({}, []);
-	const lone = await downloadFiles(t.fs, 'g', [{ file: 'g/x.woff2', get: bytesOf('x') }], recorded(data));
-	t.failOn('rmdir', 'g');
-	const left2 = await saveDownloads(q.changes, t.fs, () => data.files!, new Map([['Lora', { files: family('g/x.woff2'), ...lone, rev: 0 }]]), revs);
-	assert.deepEqual(left2.map((e) => e.message.split(':')[0]), ['"g"']);
-	assert.match(left2[0]!.message, /rmdir g failed/);
+	assert.deepEqual(s.names(), ['f/Inter/i.woff2']);
+});
+
+void test('a deleted font whose empty folder cannot be removed stays deleted, and the folder is reported', async () => {
+	const s = store({ 'f/Lora/a.woff2': 'a' }, ['f', 'f/Lora']);
+	const data: FlowData = { slots: {}, fonts: {}, files: { Lora: family('f/Lora/a.woff2') } };
+	const q = queue(data);
+	s.failOn('rmdir', 'f/Lora');
+	const done = await deleteFamily(q.changes, s.fs, () => data.files!, 'Lora', () => true, new Map());
+	assert.ok(done);
+	assert.deepEqual(done.left.map((e) => e.message), ['"f/Lora": rmdir f/Lora failed']);
+	assert.deepEqual(data.files, {});
+	assert.deepEqual(s.names(), []);
+	assert.deepEqual(s.dirs(), ['f', 'f/Lora']);
 });

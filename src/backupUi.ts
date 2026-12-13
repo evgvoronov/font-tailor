@@ -1,5 +1,5 @@
 import { App, FuzzySuggestModal, Modal, Notice, TFile } from 'obsidian';
-import { checkFontFiles, exportFileName, exportText, importCandidates, parseBackup } from './backup';
+import { checkFontFiles, exportFileName, exportText, importCandidates, importFailure, parseBackup } from './backup';
 import { OneAtATime } from './confirm';
 import { ConfirmModal } from './confirmModal';
 import type FontTailorPlugin from './main';
@@ -20,9 +20,8 @@ async function writeExport(plugin: FontTailorPlugin): Promise<void> {
 	let path = exportFileName(now);
 	try {
 		// Waits for changes still in the queue, so the file holds what the settings will be, not a state a failing save rolls back.
-		const text = await exportText(() => plugin.idle(), () => plugin.data);
-		// Never write a file that Import would refuse, for example after a hand edit of data.json.
-		parseBackup(text);
+		// Also checked as Import checks it, Font sources included: never write a file Import would refuse.
+		const text = await exportText(() => plugin.idle(), () => plugin.data, () => plugin.sources, pathFns());
 		// Any file or folder already at the name, ours or not, is left alone: the export takes the next free name.
 		for (let n = 2; ; n++) {
 			if (!vault.getAbstractFileByPath(path)) {
@@ -57,7 +56,7 @@ export function importSettings(plugin: FontTailorPlugin): void {
 		return;
 	}
 	new BackupFileModal(plugin.app, plugin.modals, files, done, async (file) => {
-		const fail = (e: unknown) => new Notice(`Could not import "${file.path}". ${message(e)} Nothing was changed.`, 10000);
+		const fail = (e: unknown) => new Notice(importFailure(file.path, e), 10000);
 		let backup;
 		try {
 			const text = await plugin.app.vault.read(file);

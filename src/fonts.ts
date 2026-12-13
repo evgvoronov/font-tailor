@@ -1,5 +1,5 @@
 import { DataAdapter, normalizePath, requestUrl } from 'obsidian';
-import { downloadFiles } from './fileFlows';
+import { fetchFiles } from './fileFlows';
 
 // Google picks the file format by user agent. A desktop Chrome UA gets woff2 everywhere, mobile included.
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
@@ -74,13 +74,11 @@ function slug(family: string): string {
 	return family.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 }
 
-/** Downloads the blocks' files into `dir/<family>/`, skipping files already there. */
 /**
- * Downloads the files of the blocks that are not on disk yet; existing files are never overwritten. Returns the
- * faces, the files it wrote and the folder if it created it, so a failed save can remove them. If a download
- * fails, the files and folder it created are removed before the error is rethrown.
+ * Fetches the blocks' files for `dir/<family>/` that are not downloaded yet; writes nothing (saveDownloads
+ * writes them in the queue). Returns the faces, the folder and the fetched bytes.
  */
-export async function downloadBlocks(adapter: DataAdapter, dir: string, family: string, blocks: Block[], trusted: (file: string) => boolean): Promise<{ faces: Face[]; written: string[]; madeFolder: string | null }> {
+export async function downloadBlocks(adapter: DataAdapter, dir: string, family: string, blocks: Block[], recorded: (file: string) => boolean): Promise<{ faces: Face[]; folder: string; fetched: Map<string, ArrayBuffer> }> {
 	const folder = normalizePath(`${dir}/${slug(family)}`);
 	const faces: Face[] = [];
 	const files: { file: string; get: () => Promise<ArrayBuffer> }[] = [];
@@ -91,7 +89,7 @@ export async function downloadBlocks(adapter: DataAdapter, dir: string, family: 
 		files.push({ file, get: async () => (await requestUrl({ url: b.url })).arrayBuffer });
 		faces.push({ style: b.style, weight: b.weight, range: b.range, file, format: b.format });
 	}
-	return { faces, ...(await downloadFiles(adapter, folder, files, trusted)) };
+	return { faces, folder, fetched: await fetchFiles(adapter, files, recorded) };
 }
 
 /**
