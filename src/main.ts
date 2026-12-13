@@ -53,6 +53,8 @@ export default class FontTailorPlugin extends Plugin {
 	private undo = new LatestUndo();
 	/** Dialogs to close when the plugin unloads, so none can save after that. */
 	readonly modals = new Set<Modal>();
+	/** Set on unload, so work that finishes after it (a file read) stops. */
+	unloaded = false;
 
 	async onload() {
 		const saved = (await this.loadData()) as Partial<Data> | null;
@@ -71,6 +73,7 @@ export default class FontTailorPlugin extends Plugin {
 			this.body.clear();
 			this.faces.clear();
 			this.preview.clear();
+			this.unloaded = true;
 			for (const m of [...this.modals]) m.close();
 		});
 		// Finishes downloads that failed earlier (offline). Does nothing when all files are there.
@@ -120,9 +123,9 @@ export default class FontTailorPlugin extends Plugin {
 
 	async setSources(sources: SourceSettings): Promise<void> {
 		this.data.sources = sources;
-		this.undo.next();
 		this.local = null;
 		await this.saveData(this.data);
+		this.undo.next();
 		await this.getLocalFonts();
 		this.onChange?.();
 	}
@@ -319,21 +322,19 @@ export default class FontTailorPlugin extends Plugin {
 
 	/**
 	 * Replaces the backed-up settings with an imported backup and offers Undo in a notice. If saving
-	 * fails, the settings in memory go back to what they were and the error is rethrown.
+	 * fails, the settings in memory go back to what they were (nothing was applied yet) and the error is rethrown.
 	 */
 	async restore(backup: Backup, name: string): Promise<void> {
 		const prev = takeSnapshot(this.data);
+		applyBackup(this.data, backup);
 		try {
-			applyBackup(this.data, backup);
-			this.local = null;
-			await this.commit();
+			await this.saveData(this.data);
 		} catch (e) {
 			restoreSnapshot(this.data, prev);
-			this.local = null;
-			this.applyFonts();
-			this.onChange?.();
 			throw e;
 		}
+		this.local = null;
+		this.applied();
 		this.offerUndo(`Imported settings from ${name}`, prev);
 	}
 
@@ -342,10 +343,17 @@ export default class FontTailorPlugin extends Plugin {
 		const live = this.undo.next();
 		notify(message, () => {
 			if (!live()) return;
-			const sources = JSON.stringify(this.data.sources);
+			const before = { sources: JSON.stringify(this.data.sources), fonts: this.data.fonts };
 			restoreSnapshot(this.data, prev);
-			if (JSON.stringify(this.data.sources) !== sources) this.local = null;
-			void this.commit();
+			// The snapshot can hold an older entry of a local font (moved files, new weights): scan again to refresh it.
+			const rescan = JSON.stringify(this.data.sources) !== before.sources
+				|| Object.values(this.data.fonts).some((f) => (f.source ?? 'google') !== 'google' && JSON.stringify(f) !== JSON.stringify(before.fonts[f.family]));
+			this.commit().then(() => {
+				if (rescan) void this.getLocalFonts(true);
+			}).catch((e) => {
+				console.error('Font Tailor: undo', e);
+				new Notice(`Could not undo. ${e instanceof Error ? e.message : String(e)}`);
+			});
 		});
 	}
 
@@ -355,9 +363,13 @@ export default class FontTailorPlugin extends Plugin {
 	}
 
 	private async commit(): Promise<void> {
-		// Any later change retires the Undo of earlier ones.
-		this.undo.next();
 		await this.saveData(this.data);
+		this.applied();
+	}
+
+	/** After a change is saved: retire older Undo buttons, then apply and redraw. */
+	private applied(): void {
+		this.undo.next();
 		this.applyFonts();
 		this.onChange?.();
 		this.sync();

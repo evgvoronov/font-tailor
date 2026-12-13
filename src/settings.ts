@@ -1,5 +1,6 @@
-import { App, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, setIcon } from 'obsidian';
+import { App, ExtraButtonComponent, Menu, Platform, PluginSettingTab, Setting, SettingDefinitionItem, ToggleComponent, setIcon } from 'obsidian';
 import { fontCss } from './apply';
+import { toggleValues } from './backup';
 import { exportSettings, importSettings } from './backupUi';
 import { overrideCount, overridesText, resetQuestion } from './confirm';
 import { ConfirmModal, destructive } from './confirmModal';
@@ -12,7 +13,7 @@ import { SCRIPTS, missingScripts, scriptsOf } from './scripts';
 import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
 
 /** Settings search finds the tab by these. */
-const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Export settings', 'Import settings', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
+const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Back up settings', 'Export settings', 'Import settings', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
 
 // Obsidian lists this tab under the manifest name, "Font Tailor".
 export class FontTailorSettingTab extends PluginSettingTab {
@@ -24,6 +25,8 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	private resetAll: Setting | null = null;
 	private downloads: DownloadsSection | null = null;
 	private resetModal: ConfirmModal | null = null;
+	private matchToggle: ToggleComponent | null = null;
+	private forceToggle: ToggleComponent | null = null;
 
 	constructor(app: App, private plugin: FontTailorPlugin) {
 		super(app, plugin);
@@ -85,7 +88,13 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		const match = new Setting(left)
 			.setName('Match x-height of mixed fonts')
 			.setDesc('When italic, bold or inline code use another font than the text, scale it to the height of the text\'s lowercase letters.')
-			.addToggle((t) => t.setValue(this.plugin.data.matchXHeight !== false).onChange((v) => void this.plugin.setMatchXHeight(v)));
+			.addToggle((t) => {
+				this.matchToggle = t;
+				// Ignores the echo of render()'s setValue.
+				t.onChange((v) => {
+					if (v !== toggleValues(this.plugin.data).matchXHeight) void this.plugin.setMatchXHeight(v);
+				});
+			});
 		// The settings window can be a separate window, so check the one this tab is in.
 		if (!sizeAdjustSupported((el.win as Window & { CSS?: typeof CSS }).CSS)) {
 			match.descEl.createDiv({ cls: 'ft-warn', text: OLD_INSTALLER });
@@ -94,7 +103,12 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		new Setting(left)
 			.setName('Override theme fonts')
 			.setDesc('Turn on when your theme ignores the fonts set here. Your fonts then also win over CSS snippets.')
-			.addToggle((t) => t.setValue(this.plugin.data.forceFonts === true).onChange((v) => void this.plugin.setForceFonts(v)));
+			.addToggle((t) => {
+				this.forceToggle = t;
+				t.onChange((v) => {
+					if (v !== toggleValues(this.plugin.data).forceFonts) void this.plugin.setForceFonts(v);
+				});
+			});
 		this.slotsEl = left.createDiv();
 		this.resetAll = new Setting(left).setName('Reset all overrides').addButton((b) =>
 			destructive(b).setButtonText('Reset all').onClick(() => {
@@ -143,6 +157,10 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	}
 
 	private render(): void {
+		// Import and Undo change the toggles' settings too.
+		const want = toggleValues(this.plugin.data);
+		if (this.matchToggle && this.matchToggle.getValue() !== want.matchXHeight) this.matchToggle.setValue(want.matchXHeight);
+		if (this.forceToggle && this.forceToggle.getValue() !== want.forceFonts) this.forceToggle.setValue(want.forceFonts);
 		this.renderLanguages();
 		this.renderSlots();
 		this.downloads?.render();

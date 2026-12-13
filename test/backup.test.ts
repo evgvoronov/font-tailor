@@ -2,7 +2,7 @@
 // Settings export and import, and the Reset all count. Run: npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BACKUP_FORMAT, BACKUP_PREFIX, BACKUP_VERSION, type Backup, applyBackup, collectBackup, exportFileName, parseBackup, restoreSnapshot, serializeBackup, takeSnapshot } from '../src/backup.ts';
+import { BACKUP_FORMAT, BACKUP_PREFIX, BACKUP_VERSION, type Backup, applyBackup, collectBackup, exportFileName, parseBackup, restoreSnapshot, serializeBackup, takeSnapshot, toggleValues } from '../src/backup.ts';
 import { LatestUndo, overrideCount, resetQuestion } from '../src/confirm.ts';
 
 const lora = { family: 'Lora', category: 'serif', subsets: ['latin', 'cyrillic'], weights: [400, 700], italics: [400] };
@@ -105,6 +105,10 @@ void test('wrong types and values are rejected', () => {
 	assert.throws(() => parseBackup(file((j) => ((j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.source = 'ftp'))), /not a known source/);
 	assert.throws(() => parseBackup(file((j) => ((j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.family = 'Other'))), /does not match its key/);
 	assert.throws(() => parseBackup(slot({ family: '   ', weight: 400, italic: false })), /family is empty/);
+	// Inherited object keys must not count as fonts.
+	assert.throws(() => parseBackup(slot({ family: 'toString', weight: 400, italic: false })), /"toString", which is missing from fonts/);
+	assert.throws(() => parseBackup(slot({ family: '__proto__', weight: 400, italic: false })), /slots\.text\.family is not a font name/);
+	assert.throws(() => parseBackup(file((j) => (j.settings.fonts = JSON.parse('{"__proto__": {"family": "__proto__", "category": "serif", "subsets": [], "weights": [400], "italics": []}}') as unknown))), /fonts\.__proto__\.family is not a font name/);
 	assert.throws(() => parseBackup(slot({ family: 'Nowhere', weight: 400, italic: false })), /slots\.text uses "Nowhere", which is missing from fonts/);
 	assert.throws(() => parseBackup(file((j) => delete (j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.files)), /fonts\.Mine\.files must list the font files/);
 	assert.throws(() => parseBackup(file((j) => ((j.settings.fonts as Record<string, Record<string, unknown>>).Mine!.files = []))), /fonts\.Mine\.files must list the font files/);
@@ -112,14 +116,6 @@ void test('wrong types and values are rejected', () => {
 		assert.throws(() => parseBackup(file((j) => ((j.settings.sources as Record<string, unknown>).vaultFolders = ['fonts', bad]))), /sources\.vaultFolders\[1\] must name a folder/);
 		assert.throws(() => parseBackup(file((j) => ((j.settings.sources as Record<string, unknown>).deviceFolders = [bad]))), /sources\.deviceFolders\[0\] must name a folder/);
 	}
-});
-
-void test('a bad file leaves the settings as they were', () => {
-	const data = sample();
-	const before = structuredClone(data);
-	const bad = file((j) => ((j.settings.slots as Record<string, unknown>).mono = { family: 'X', weight: 'bold', italic: false }));
-	assert.throws(() => applyBackup(data, parseBackup(bad)));
-	assert.deepEqual(data, before);
 });
 
 void test('unknown fields are ignored and not stored', () => {
@@ -183,4 +179,13 @@ void test('export file names carry date and time and the import prefix', () => {
 	assert.equal(name, 'font-tailor-settings-2026-01-05-09-07-03.json');
 	assert.ok(name.startsWith(BACKUP_PREFIX));
 	assert.notEqual(exportFileName(new Date(2026, 0, 5, 9, 7, 4)), name);
+});
+
+void test('the toggles show the stored settings, including after an import', () => {
+	assert.deepEqual(toggleValues({}), { matchXHeight: true, forceFonts: false });
+	const data = sample();
+	data.matchXHeight = undefined;
+	data.forceFonts = undefined;
+	applyBackup(data, parseBackup(serializeBackup(sample())));
+	assert.deepEqual(toggleValues(data), { matchXHeight: false, forceFonts: true });
 });

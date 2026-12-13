@@ -58,7 +58,9 @@ export function importSettings(plugin: FontTailorPlugin): void {
 		const fail = (e: unknown) => new Notice(`Could not import "${file.path}". ${message(e)} Nothing was changed.`, 10000);
 		let backup;
 		try {
-			backup = parseBackup(await plugin.app.vault.read(file));
+			const text = await plugin.app.vault.read(file);
+			if (plugin.unloaded) return;
+			backup = parseBackup(text);
 		} catch (e) {
 			fail(e);
 			return;

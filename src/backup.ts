@@ -1,4 +1,5 @@
 // Settings export and import as JSON. No Obsidian imports, so the test can run it in plain Node.
+// Runtime imports keep .ts so node --experimental-strip-types can run the tests; type imports are erased.
 import { SCRIPTS } from './scripts.ts';
 import { SIZE_MAX, SIZE_MIN, SLOT_IDS, type FontInfo, type SlotId, type SlotValue, type SlotValues } from './slots.ts';
 import type { SourceSettings } from './sources';
@@ -82,7 +83,7 @@ export function parseBackup(text: string): Backup {
 		fonts[family] = info;
 	}
 	for (const [id, v] of Object.entries(slots)) {
-		if (v && !fonts[v.family]) fail(`slots.${id} uses "${v.family}", which is missing from fonts.`);
+		if (v && !Object.prototype.hasOwnProperty.call(fonts, v.family)) fail(`slots.${id} uses "${v.family}", which is missing from fonts.`);
 	}
 	const out: Backup = { slots, fonts };
 	if (s.scripts !== undefined) {
@@ -117,9 +118,7 @@ export function applyBackup(data: Backup, backup: Backup): void {
 
 function slotValue(v: unknown, at: string): SlotValue {
 	const o = obj(v, at);
-	const family = str(o.family, `${at}.family`);
-	if (!family.trim()) fail(`${at}.family is empty.`);
-	const out: SlotValue = { family, weight: weight(o.weight, `${at}.weight`), italic: bool(o.italic, `${at}.italic`) };
+	const out: SlotValue = { family: familyName(o.family, `${at}.family`), weight: weight(o.weight, `${at}.weight`), italic: bool(o.italic, `${at}.italic`) };
 	if (o.size !== undefined) {
 		const size = num(o.size, `${at}.size`);
 		if (size < SIZE_MIN || size > SIZE_MAX) fail(`${at}.size must be from ${SIZE_MIN} to ${SIZE_MAX}.`);
@@ -131,7 +130,7 @@ function slotValue(v: unknown, at: string): SlotValue {
 function fontInfo(v: unknown, at: string): FontInfo {
 	const o = obj(v, at);
 	const out: FontInfo = {
-		family: str(o.family, `${at}.family`),
+		family: familyName(o.family, `${at}.family`),
 		category: str(o.category, `${at}.category`),
 		subsets: strings(o.subsets, `${at}.subsets`),
 		weights: list(o.weights, `${at}.weights`).map((w, i) => weight(w, `${at}.weights[${i}]`)),
@@ -151,6 +150,19 @@ function fontInfo(v: unknown, at: string): FontInfo {
 	if ((out.source === 'vault' || out.source === 'folder') && !out.files?.length) fail(`${at}.files must list the font files.`);
 	if (o.unknownScripts !== undefined) out.unknownScripts = bool(o.unknownScripts, `${at}.unknownScripts`);
 	return out;
+}
+
+/** Not blank, and not "__proto__", which a plain object would turn into its prototype. */
+function familyName(v: unknown, at: string): string {
+	const family = str(v, at);
+	if (!family.trim()) fail(`${at} is empty.`);
+	if (family === '__proto__') fail(`${at} is not a font name.`);
+	return family;
+}
+
+/** What the two toggles show: Match x-height is on unless turned off, Override theme fonts is off unless turned on. */
+export function toggleValues(data: Pick<Backup, 'matchXHeight' | 'forceFonts'>): { matchXHeight: boolean; forceFonts: boolean } {
+	return { matchXHeight: data.matchXHeight !== false, forceFonts: data.forceFonts === true };
 }
 
 function fail(message: string): never {
