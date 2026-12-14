@@ -2,7 +2,7 @@
 // Font fallback stack per slot: order, weight snapping, inheritance, cleaning, in use, downloads, availability, size. Run: npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Available, type Device, type FontInfo, type Resolved, type SlotValue, type SlotValues, MAX_STACK, availability, loadSlots, neededStyles, resolve, sizeAdjust, stackOf, usedBy } from '../src/slots.ts';
+import { type Available, type Device, type FontInfo, type Resolved, type SlotValue, type SlotValues, MAX_STACK, availability, loadSlots, neededStyles, parentOf, resolve, sizeAdjust, stackOf, usedBy } from '../src/slots.ts';
 
 const font = (family: string, weights: number[], italics: number[] = weights, source?: FontInfo['source']): FontInfo =>
 	({ family, category: 'serif', subsets: ['latin'], weights, italics, ...(source ? { source } : {}) });
@@ -148,4 +148,27 @@ void test('sizeAdjust measures the applied font', () => {
 	assert.equal(sizeAdjust(values, info, ratio, true, have('Literata', 'Golos Text'))['text.italic'], 0.72);
 	// Golos Text is not on this device, so Caveat is drawn and its own ratio is measured.
 	assert.equal(sizeAdjust(values, info, ratio, true, have('Literata', 'Caveat'))['text.italic'], 0.48);
+});
+
+void test('an inherited slot asks every font of the stack it inherits, at the style it adds', () => {
+	// Text lists Literata, then Lora. With Literata missing here, Bold and Italic draw Lora, so Lora needs
+	// their styles on disk too, not only the style Text asks for.
+	const values: SlotValues = { text: stack('Literata', ['Lora'], 400), headings: stack('Literata', ['Lora'], 400) };
+	assert.equal(resolve(values, 'text.bold', info, have('Lora')).family, 'Lora');
+	const needed = neededStyles(values, info);
+	// Text asks for 400 upright, Italic for 400 italic, Bold for 700 (Lora's nearest is 500) and Bold italic for both.
+	assert.deepEqual(needed.get('Lora'), [{ weight: 400, italic: false }, { weight: 400, italic: true }, { weight: 500, italic: false }, { weight: 500, italic: true }]);
+	// Nothing is set under Monospace, so no font is asked for there.
+	assert.equal(needed.has('JetBrains Mono'), false);
+});
+
+void test('bold italic follows Italic when Bold has no font this device can draw', () => {
+	const values: SlotValues = { text: stack('Literata', []), 'text.bold': stack('Caveat', []), 'text.italic': stack('Lora', [], 400, true) };
+	// Caveat is not on this device, so Bold behaves as an empty slot and Bold italic follows Italic.
+	assert.equal(parentOf(values, 'text.boldItalic', have('Literata', 'Lora')), 'text.italic');
+	const r = resolve(values, 'text.boldItalic', info, have('Literata', 'Lora'));
+	assert.deepEqual([r.family, r.weight, r.italic, r.from], ['Lora', 500, true, 'text.italic']);
+	// With Caveat here, Bold italic follows Bold as before.
+	assert.equal(parentOf(values, 'text.boldItalic', have('Literata', 'Lora', 'Caveat')), 'text.bold');
+	assert.equal(resolve(values, 'text.boldItalic', info, have('Literata', 'Lora', 'Caveat')).family, 'Caveat');
 });

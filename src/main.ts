@@ -94,19 +94,22 @@ export default class FontTailorPlugin extends Plugin {
 
 	/** What this device can draw: Google files on disk, local files that loaded, system fonts that render. `missing` is filled by applyFonts(). */
 	private readonly device: Device = {
-		downloaded: (family) => !!this.data.files[family]?.faces.length,
+		downloaded: (family) => !!this.data.files[family]?.faces.length && !this.missing.has(family),
 		readable: (family) => !this.missing.has(family),
 		installed: (family) => !!nodeFs() && !this.missing.has(family),
 	};
 	private readonly onDevice: Available = availability(this.info, this.device);
 
-	/** First listed font a slot can use here. A font the picker is previewing counts, since the picker loads its own faces. */
-	readonly available: Available = (family) => this.draft?.fonts.some((f) => f.family === family) === true || this.onDevice(family);
+	/**
+	 * First listed font a slot can use here. The picker loads its own faces, so a font it is previewing counts
+	 * for the slot it is previewing and for no other slot.
+	 */
+	readonly available: Available = (family, slot) => (this.draft !== null && this.draft.slot === slot && this.draft.fonts.some((f) => f.family === family)) || this.onDevice(family, slot);
 
-	/** Why a listed family cannot be drawn here right now, or undefined when it can. */
-	unavailable(family: string): string | undefined {
-		if (this.available(family)) return undefined;
-		return (this.info(family)?.source ?? 'google') === 'google' ? 'Not downloaded yet' : this.missing.get(family) ?? 'Not on this device';
+	/** Why a listed font of `slot` cannot be drawn here right now, or undefined when it can. */
+	unavailable(family: string, slot: SlotId): string | undefined {
+		if (this.available(family, slot)) return undefined;
+		return this.missing.get(family) ?? ((this.info(family)?.source ?? 'google') === 'google' ? 'Not downloaded yet' : 'Not on this device');
 	}
 
 	/** The slots as they look now: the saved ones plus the picker's draft. */

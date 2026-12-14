@@ -207,12 +207,14 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		row.nameEl.appendText(SLOTS[id].name);
 
 		// Warn on the slot that sets the font, not on every slot that inherits it.
-		const font = set && r.family ? info(r.family) : undefined;
+		const font = r.from === id && r.family ? info(r.family) : undefined;
 		const missing = font ? missingScripts(font.subsets, this.plugin.scripts) : [];
 		if (own) {
-			// Every font of the slot's stack that this device cannot draw, then what is drawn instead.
-			const absent = stackOf(own).flatMap((f) => {
-				const why = this.plugin.unavailable(f);
+			// The fonts the slot tried before the one in use, each with why it could not be drawn, then what is drawn instead.
+			const stack = stackOf(own);
+			const at = r.from === id && r.family ? stack.indexOf(r.family) : -1;
+			const absent = (at < 0 ? stack : stack.slice(0, at)).flatMap((f) => {
+				const why = this.plugin.unavailable(f, id);
 				return why ? [`${f}: ${why}.`] : [];
 			});
 			for (const line of absent) row.descEl.createDiv({ cls: 'ft-warn', text: line });
@@ -233,10 +235,11 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		// Only the slot that sets a manual size shows it; Auto shows nothing.
 		const size = slots[id]?.size;
 		const pct = size === undefined ? '' : `${Math.round(size * 100)}%`;
-		// The slot that supplies the font may list several; the button shows the one in use and names the rest.
+		// The slot that supplies the font may list several; the button shows the one in use and names the ones after it.
 		const source = r.from ? slots[r.from] : undefined;
 		const stack = source ? stackOf(source) : [];
-		const rest = stack.filter((f) => f !== r.family);
+		const at = r.family ? stack.indexOf(r.family) : -1;
+		const rest = at < 0 ? [] : stack.slice(at + 1);
 		const stackText = rest.length ? `then ${rest.join(', ')}` : '';
 		const btn = row.controlEl.createEl('button', {
 			cls: ['ft-font-btn', set ? '' : 'is-inherited'],
@@ -244,7 +247,7 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		});
 		btn.createSpan({ cls: 'ft-family', text: family }).setCssStyles({ ...fontCss(r), fontSizeAdjust: String(this.plugin.adjust()[id] ?? 'none') });
 		btn.createSpan({ cls: 'ft-style', text: meta });
-		if (stack.length > 1) btn.createSpan({ cls: 'ft-stack-tag', text: `+${stack.length - 1}` });
+		if (rest.length) btn.createSpan({ cls: 'ft-stack-tag', text: `+${rest.length}` });
 		if (pct) btn.createSpan({ cls: 'ft-size-tag', text: pct });
 		btn.addEventListener('click', () => this.pick(id));
 		row.addExtraButton((b) => {

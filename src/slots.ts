@@ -97,8 +97,8 @@ export interface FontInfo {
 
 export type FontLookup = (family: string) => FontInfo | undefined;
 
-/** Can this family be drawn on this device right now? */
-export type Available = (family: string) => boolean;
+/** Can this family be drawn on this device right now? `slot` is the slot whose stack is being tried. */
+export type Available = (family: string, slot: SlotId) => boolean;
 
 /** What this device can draw right now, per source. */
 export interface Device {
@@ -129,18 +129,23 @@ export interface Resolved {
 	wantWeight: number;
 }
 
-export function parentOf(values: SlotValues, id: SlotId): SlotId | null {
+export function parentOf(values: SlotValues, id: SlotId, available: Available = () => true): SlotId | null {
 	if (id === 'text.boldItalic') {
-		if (values['text.bold']) return 'text.bold';
-		if (values['text.italic']) return 'text.italic';
+		// A slot with no font this device can draw counts as empty, so Bold italic follows the next one down.
+		const usable = (s: SlotId) => {
+			const v = values[s];
+			return !!v && stackOf(v).some((f) => available(f, s));
+		};
+		if (usable('text.bold')) return 'text.bold';
+		if (usable('text.italic')) return 'text.italic';
 		return 'text';
 	}
 	return SLOTS[id].parent ?? null;
 }
 
-function ownOf(values: SlotValues, id: SlotId): { weight?: number; italic?: boolean } {
+function ownOf(values: SlotValues, id: SlotId, available: Available): { weight?: number; italic?: boolean } {
 	if (id === 'text.boldItalic') {
-		const p = parentOf(values, id);
+		const p = parentOf(values, id, available);
 		return p === 'text.bold' ? { italic: true } : p === 'text.italic' ? { weight: 700 } : { weight: 700, italic: true };
 	}
 	return SLOTS[id].own ?? {};
@@ -164,13 +169,13 @@ export function nearestWeight(weights: number[], want: number): number {
 export function resolve(values: SlotValues, id: SlotId, info: FontLookup = () => undefined, available: Available = () => true): Resolved {
 	const role = slotRole(id);
 	const v = values[id];
-	const applied = v ? stackOf(v).find((f) => available(f)) : undefined;
+	const applied = v ? stackOf(v).find((f) => available(f, id)) : undefined;
 	if (v && applied) {
 		const font = applied === v.family ? undefined : info(applied);
 		return { family: applied, weight: font ? nearestWeight(font.weights, v.weight) : v.weight, italic: v.italic, from: id, role, wantWeight: v.weight };
 	}
-	const p = parentOf(values, id);
-	const own = ownOf(values, id);
+	const p = parentOf(values, id, available);
+	const own = ownOf(values, id, available);
 	const base = p ? resolve(values, p, info, available) : { family: null, weight: 400, italic: false, from: null };
 	const want = own.weight ?? base.weight;
 	const font = base.family ? info(base.family) : undefined;
@@ -187,7 +192,8 @@ export function resolve(values: SlotValues, id: SlotId, info: FontLookup = () =>
 /**
  * Every font the slots ask for and the styles it needs, whether or not it is on this device. Downloads use
  * this, so a font that is not here yet is still fetched. A set slot contributes every font of its stack at
- * the slot's weight and italic; an empty slot contributes what resolve() gives.
+ * the slot's weight and italic; an empty slot contributes every font of the stack it inherits, at the style
+ * that font would get here if it were the one drawn.
  */
 export function neededStyles(values: SlotValues, info: FontLookup): Map<string, { weight: number; italic: boolean }[]> {
 	const needed = new Map<string, { weight: number; italic: boolean }[]>();
@@ -208,7 +214,14 @@ export function neededStyles(values: SlotValues, info: FontLookup): Map<string, 
 			continue;
 		}
 		const r = resolve(values, id, info);
-		if (r.family) add(r.family, r.weight, r.italic);
+		const from = r.from ? values[r.from] : undefined;
+		for (const family of from ? stackOf(from) : []) {
+			// Which font of the stack is drawn depends on the device, and the style can differ with it, since
+			// each font snaps the weight to its own. Ask for the style this font gets when it is the one drawn.
+			const drawn = resolve(values, id, info, (f) => f === family);
+			if (drawn.family === family) add(family, drawn.weight, drawn.italic);
+			else add(family, r.weight, r.italic);
+		}
 	}
 	return needed;
 }

@@ -31,6 +31,9 @@ export class FontPicker extends Modal {
 	private styleEl!: HTMLElement;
 	private headText!: HTMLElement;
 	private stackEl!: HTMLElement;
+	private searchEl!: HTMLInputElement;
+	/** The plugin's change callback from before the picker chained its own onto it. */
+	private restoreChange: (() => void) | null = null;
 	/** Per row of the stack strip: move up, move down, remove. */
 	private stackBtns: HTMLButtonElement[][] = [];
 	private fallbackBtn!: ButtonComponent;
@@ -139,17 +142,61 @@ export class FontPicker extends Modal {
 		this.renderCats();
 		this.renderStyle();
 		search.focus();
+		this.searchEl = search;
+		// The slots can change under the picker (a strip action, an Undo in the notice), so redraw what shows them.
+		this.restoreChange = this.plugin.onChange;
+		this.plugin.onChange = () => {
+			this.restoreChange?.();
+			this.refresh();
+		};
 		void this.loadFonts();
 	}
 
 	onClose(): void {
 		if (this.drafting) this.plugin.previewSlot(this.slot, null);
+		this.plugin.onChange = this.restoreChange;
 		this.rowObserver?.disconnect();
 		this.moreObserver?.disconnect();
 		this.contentEl.empty();
 	}
 
-	/** What the slot shows now: its first font, then the rest of its stack in order. */
+	/** Redraws everything that reads the slots, after a strip action or an Undo. The font list keeps its scroll. */
+	private refresh(): void {
+		// A redraw drops the focused strip button, so it is put back on the same row and button.
+		const active = this.stackEl.ownerDocument.activeElement;
+		const row = this.stackBtns.findIndex((btns) => btns.includes(active as HTMLButtonElement));
+		const which = row < 0 ? -1 : this.stackBtns[row]?.indexOf(active as HTMLButtonElement) ?? -1;
+		this.renderHead();
+		this.renderStack();
+		this.renderStyle();
+		this.refreshBadges();
+		const btn = row < 0 ? null : this.stackBtns[row]?.[which];
+		(btn && !btn.disabled ? btn : row < 0 ? null : this.searchEl)?.focus();
+	}
+
+	/** In-use badges and the current row follow the slots, since a strip action or an Undo changes which fonts are listed. */
+	private refreshBadges(): void {
+		this.used = usedBy(this.plugin.data.slots);
+		const current = this.plugin.data.slots[this.slot]?.family;
+		this.rows.forEach((f, row) => {
+			row.toggleClass('is-current', f.family === current && this.isUsedCopy(f));
+			const meta = row.querySelector('.ft-font-row-meta');
+			const badge = meta?.querySelector('.mod-in-use');
+			const slots = this.usedSlots(f);
+			if (!meta) return;
+			if (!slots) {
+				badge?.remove();
+				return;
+			}
+			if (badge) badge.setText(inUseLabel(slots));
+			else {
+				const b = meta.querySelector('b');
+				if (b) b.insertAdjacentElement('afterend', meta.createSpan({ cls: 'ft-badge mod-in-use', text: inUseLabel(slots) }));
+			}
+		});
+	}
+
+	/** What the slot draws now, then the rest of its stack in order. */
 	private renderHead(): void {
 		const { slots } = this.plugin.data;
 		const info = this.plugin.info;
@@ -162,8 +209,14 @@ export class FontPicker extends Modal {
 			return;
 		}
 		const stack = stackOf(cur);
-		const then = stack.length > 1 ? `, then ${stack.slice(1).join(', then ')}` : '';
-		this.headText.setText(`Now ${cur.family} ${styleName(cur.weight, cur.italic)}${then}.` + (p ? ` Clearing it falls back to ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'}.` : ' Clearing it gives the slot back to Obsidian.'));
+		const r = resolve(slots, this.slot, info, this.plugin.available);
+		// The first font is not always the one drawn: name the one in use and the ones after it, or say that
+		// none of them is here.
+		const drawn = r.from === this.slot ? r.family : null;
+		const at = drawn ? stack.indexOf(drawn) : -1;
+		const then = at >= 0 && at < stack.length - 1 ? `, then ${stack.slice(at + 1).join(', then ')}` : '';
+		const now = drawn ? `Now ${drawn} ${styleName(r.weight, r.italic)}${then}.` : 'None of its fonts is on this device.';
+		this.headText.setText(now + (p ? ` Clearing it falls back to ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'}.` : ' Clearing it gives the slot back to Obsidian.'));
 	}
 
 	/** The saved stack of the slot, in order, when it lists more than one font. */
@@ -212,54 +265,46 @@ export class FontPicker extends Modal {
 		void this.plugin.changeSlots((s) => {
 			const now = s[this.slot];
 			if (!now) return;
-			const value: SlotValue = { family: first, weight: now.weight, italic: now.italic };
+			// A new first font may not have the weight the old one had, so the slot takes the nearest one it has.
+			const font = first === now.family ? undefined : this.plugin.info(first) ?? this.fonts.find((x) => x.family === first);
+			const value: SlotValue = { family: first, weight: font ? nearestWeight(font.weights, now.weight) : now.weight, italic: now.italic };
 			if (rest.length) value.fallbacks = rest;
 			if (now.size !== undefined) value.size = now.size;
 			s[this.slot] = value;
 		}, `${name}: ${family} ${act === 'remove' ? 'removed' : `moved ${act}`}`, this.fontsOf(next));
-		this.renderHead();
-		this.renderStack();
-		this.renderStyle();
+		this.refresh();
 		// Same button of the row that moved (of the one that took its place after a removal). When that button
 		// is now disabled (the row reached an end), the other move button of the same row takes the focus.
 		const row = this.stackBtns[act === 'remove' ? Math.min(index, next.length - 1) : to];
 		const at = act === 'up' ? 0 : act === 'down' ? 1 : 2;
 		const btn = row?.[at]?.disabled ? row?.[at === 0 ? 1 : 0] : row?.[at];
-		(btn ?? (this.applyBtn.buttonEl.disabled ? null : this.applyBtn.buttonEl))?.focus();
+		// The strip is gone when the removal left one font: the search box takes the focus.
+		(btn ?? this.searchEl)?.focus();
 	}
 
 	/** Appends the selected family to the end of the slot's stack and keeps the picker open. */
 	private addFallback(): void {
 		const f = this.sel;
-		if (!f) return;
 		const cur = this.plugin.data.slots[this.slot];
-		const stack = cur ? stackOf(cur) : [];
+		if (!f || !cur) return;
+		const stack = stackOf(cur);
 		if (stack.includes(f.family) || stack.length >= MAX_STACK) return;
 		const name = SLOTS[this.slot].name;
 		void this.plugin.changeSlots((s) => {
 			const now = s[this.slot];
-			if (now) {
-				s[this.slot] = { ...now, fallbacks: [...(now.fallbacks ?? []), f.family] };
-				return;
-			}
-			// An empty slot gets the style row's weight, italic and size.
-			const value: SlotValue = { family: f.family, weight: this.weight, italic: this.italic };
-			if (this.size !== undefined) value.size = this.size;
-			s[this.slot] = value;
+			if (now) s[this.slot] = { ...now, fallbacks: [...(now.fallbacks ?? []), f.family] };
 		}, `${name}: ${f.family} added as fallback`, this.fontsOf([...stack, f.family]));
-		this.renderHead();
-		this.renderStack();
-		this.renderStyle();
+		this.refresh();
 	}
 
-	/** "Add as fallback" appends the selected family; hidden with nothing selected, disabled with a reason. */
+	/** "Add as fallback" appends the selected family to a slot that already has a font; hidden otherwise, disabled with a reason. */
 	private renderFallback(): void {
 		const f = this.sel;
 		const btn = this.fallbackBtn;
-		btn.buttonEl.toggle(!!f);
-		if (!f) return;
 		const v = this.plugin.data.slots[this.slot];
-		const stack = v ? stackOf(v) : [];
+		btn.buttonEl.toggle(!!f && !!v);
+		if (!f || !v) return;
+		const stack = stackOf(v);
 		const why = stack.includes(f.family) ? 'Already in the stack' : stack.length >= MAX_STACK ? `A slot lists up to ${MAX_STACK} fonts` : '';
 		btn.setDisabled(!!why);
 		if (why) btn.buttonEl.setAttr('title', why);
