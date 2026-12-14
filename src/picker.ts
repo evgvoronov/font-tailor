@@ -3,7 +3,7 @@ import { tuple } from './fonts';
 import type FontTailorPlugin from './main';
 import { keepsBlock, missingScripts, scriptsOf } from './scripts';
 import { deviceOnly, sourceLabel } from './sources';
-import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, movedFallback, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, weightName, withFallback, withoutFallback } from './slots';
+import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, movedFallback, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, weightName, withFallback, withFirstFont, withoutFallback } from './slots';
 
 const CATS: [string, string][] = [['all', 'All'], ['mine', 'My fonts'], ['downloaded', 'Downloaded'], ['serif', 'Serif'], ['sans', 'Sans'], ['mono', 'Mono'], ['display', 'Display'], ['hand', 'Handwriting']];
 const CAT_LABEL: Record<string, string> = Object.fromEntries(CATS);
@@ -30,6 +30,11 @@ export class FontPicker extends Modal {
 	private catsEl!: HTMLElement;
 	private styleEl!: HTMLElement;
 	private stackEl!: HTMLElement;
+	private headEl!: HTMLElement;
+	/** Restores the plugin's own change callback when the picker closes. */
+	private unwatch: (() => void) | null = null;
+	/** The slot's saved value as it was when the picker last drew itself. */
+	private seen = '';
 	private applyBtn!: ButtonComponent;
 	private sampleEl!: HTMLTextAreaElement;
 	private rowObserver: IntersectionObserver | null = null;
@@ -57,22 +62,16 @@ export class FontPicker extends Modal {
 
 	onOpen(): void {
 		const { slots } = this.plugin.data;
-		const info = this.plugin.info;
 		const name = SLOTS[this.slot].name;
 		const cur = slots[this.slot];
 		const p = parentOf(slots, this.slot);
-		const pr = p ? resolve(slots, p, info) : null;
-		const r = resolve(slots, this.slot, info);
 		this.modalEl.addClass('ft-picker');
 		const el = this.contentEl;
 
 		const head = el.createDiv('ft-picker-head');
 		head.createEl('h2', { text: `Font for ${name}` });
-		head.createEl('p', {
-			text: cur
-				? `Now ${cur.family} ${styleName(cur.weight, cur.italic)}${cur.fallbacks?.length ? `, then ${cur.fallbacks.join(', ')}` : ''}.` + (p ? ` Clearing it falls back to ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'}.` : ' Clearing it gives the slot back to Obsidian.')
-				: p ? `Empty now, so it uses ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'} ${styleName(r.weight, r.italic)}.` : "Empty now, so Obsidian's own font is used.",
-		});
+		this.headEl = head.createEl('p');
+		this.renderHead();
 
 		const tools = el.createDiv('ft-picker-tools');
 		const search = tools.createEl('input', { type: 'search', attr: { 'aria-label': 'Search fonts', placeholder: 'Search fonts', autocomplete: 'off' } });
@@ -140,15 +139,87 @@ export class FontPicker extends Modal {
 
 		this.renderCats();
 		this.renderStyle();
+		this.watch();
 		search.focus();
 		void this.loadFonts();
 	}
 
 	onClose(): void {
+		this.unwatch?.();
+		this.unwatch = null;
 		if (this.drafting) this.plugin.previewSlot(this.slot, null);
 		this.rowObserver?.disconnect();
 		this.moreObserver?.disconnect();
 		this.contentEl.empty();
+	}
+
+	/** What the slot uses now, and what clearing it gives back. */
+	private renderHead(): void {
+		const { slots } = this.plugin.data;
+		const cur = slots[this.slot];
+		const p = parentOf(slots, this.slot);
+		const pr = p ? resolve(slots, p, this.plugin.info) : null;
+		const r = resolve(slots, this.slot, this.plugin.info);
+		this.headEl.setText(cur
+			? `Now ${cur.family} ${styleName(cur.weight, cur.italic)}${cur.fallbacks?.length ? `, then ${cur.fallbacks.join(', ')}` : ''}.` + (p ? ` Clearing it falls back to ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'}.` : ' Clearing it gives the slot back to Obsidian.')
+			: p ? `Empty now, so it uses ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'} ${styleName(r.weight, r.italic)}.` : "Empty now, so Obsidian's own font is used.");
+	}
+
+	/**
+	 * While the picker is open, a change to the slot's saved value redraws it. That covers an Undo from a
+	 * notice, which restores the slots behind the picker's back. A size draft is not a saved change, so it
+	 * leaves the picker alone.
+	 */
+	private watch(): void {
+		const prev = this.plugin.onChange;
+		this.seen = this.saved();
+		const next = () => {
+			prev?.();
+			const now = this.saved();
+			if (now === this.seen) return;
+			this.seen = now;
+			this.selectOwn();
+			this.refresh();
+		};
+		this.plugin.onChange = next;
+		this.unwatch = () => {
+			if (this.plugin.onChange === next) this.plugin.onChange = prev;
+		};
+	}
+
+	private saved(): string {
+		return JSON.stringify(this.plugin.data.slots[this.slot] ?? null);
+	}
+
+	/** The loaded copy of a family the slots use, or null when it is not in the list. */
+	private fontOf(family: string | null | undefined): FontInfo | null {
+		if (!family) return null;
+		const source = this.plugin.info(family)?.source ?? 'google';
+		return this.fonts.find((f) => f.family === family && (f.source ?? 'google') === source) ?? null;
+	}
+
+	/** Back to the slot's own font, style and size, so Use font applies to the font the slot already has. */
+	private selectOwn(): void {
+		const cur = this.plugin.data.slots[this.slot];
+		if (!cur) return;
+		this.sel = this.fontOf(cur.family);
+		this.weight = cur.weight;
+		this.italic = cur.italic;
+		this.size = cur.size;
+	}
+
+	/** Redraws what depends on the saved slots: the header line, the In use badges, the style row and the stack. */
+	private refresh(): void {
+		// The saved value is what counts now, so a size draft ends with the change.
+		if (this.drafting) {
+			this.drafting = false;
+			this.plugin.previewSlot(this.slot, null);
+		}
+		this.renderHead();
+		this.refreshUsed();
+		this.markSelected();
+		this.renderStyle();
+		this.renderStack();
 	}
 
 	/** Local fonts first (fewer, and the user put them there), then Google by popularity. */
@@ -173,8 +244,7 @@ export class FontPicker extends Modal {
 		for (const l of [...new Set(local.map((f) => this.label(f)))].sort()) this.sourceDrop.addOption(l, l);
 		this.sourceDrop.setValue(this.sourceFilter);
 		this.renderCats();
-		const source = this.selFamily ? this.plugin.info(this.selFamily)?.source ?? 'google' : null;
-		this.sel = this.fonts.find((f) => f.family === this.selFamily && (f.source ?? 'google') === source) ?? null;
+		this.sel = this.fontOf(this.selFamily);
 		this.renderList();
 		this.renderStyle();
 		this.renderStack();
@@ -274,8 +344,7 @@ export class FontPicker extends Modal {
 			const row = this.listEl.createDiv({ cls: ['ft-font-row', f.family === current && this.isUsedCopy(f) ? 'is-current' : ''], attr: { role: 'option' } });
 			const meta = row.createDiv('ft-font-row-meta');
 			meta.createEl('b', { text: f.family });
-			const slots = this.usedSlots(f);
-			if (slots) meta.createSpan({ cls: 'ft-badge mod-in-use', text: inUseLabel(slots) });
+			this.updateUsed(meta.createSpan({ cls: 'ft-badge mod-in-use' }), f);
 			const tags = meta.createDiv('ft-tags');
 			const cat = CAT_LABEL[f.category];
 			tags.createSpan({ text: `${cat ? `${cat} · ` : ''}${f.weights.length} weight${f.weights.length > 1 ? 's' : ''}${f.italics.length ? ', italic' : ''}` });
@@ -295,6 +364,22 @@ export class FontPicker extends Modal {
 
 	private rowWeight(f: FontInfo): number {
 		return nearestWeight(f.weights, this.weight);
+	}
+
+	/** "In use: ..." on a row, from the slots as they are now. */
+	private updateUsed(badge: HTMLElement, f: FontInfo): void {
+		const slots = this.usedSlots(f);
+		badge.toggle(!!slots);
+		badge.setText(slots ? inUseLabel(slots) : '');
+	}
+
+	/** Updates the In use badges of the rows already rendered, so a stack change shows without losing the scroll position. */
+	private refreshUsed(): void {
+		this.used = usedBy(this.plugin.data.slots);
+		this.rows.forEach((f, row) => {
+			const badge = row.querySelector<HTMLElement>('.ft-badge.mod-in-use');
+			if (badge) this.updateUsed(badge, f);
+		});
 	}
 
 	private refreshRow(row: HTMLElement, f: FontInfo): void {
@@ -332,12 +417,17 @@ export class FontPicker extends Modal {
 
 	private select(f: FontInfo): void {
 		this.sel = f;
-		this.rows.forEach((font, row) => {
-			row.toggleClass('is-selected', font === f);
-			row.setAttr('aria-selected', String(font === f));
-		});
+		this.markSelected();
 		this.renderStyle();
 		this.renderStack();
+	}
+
+	/** Highlights the row of the selected font. */
+	private markSelected(): void {
+		this.rows.forEach((font, row) => {
+			row.toggleClass('is-selected', font === this.sel);
+			row.setAttr('aria-selected', String(font === this.sel));
+		});
 	}
 
 	/**
@@ -380,7 +470,7 @@ export class FontPicker extends Modal {
 		const f = this.sel;
 		const already = !!f && stack.includes(f.family);
 		new ButtonComponent(el)
-			.setButtonText(f ? `Add ${f.family} as a fallback` : 'Select a font above to add it as a fallback')
+			.setButtonText(f ? `Add ${f.family} as a fallback` : 'Select a font to add it as a fallback')
 			.setDisabled(!f || already)
 			.onClick(() => {
 				if (f) this.changeStack((v) => withFallback(v, f.family), `${name}: ${f.family} added as a fallback`, f);
@@ -393,7 +483,11 @@ export class FontPicker extends Modal {
 			const v = s[this.slot];
 			if (v) s[this.slot] = change(v);
 		}, message, font);
-		this.renderStack();
+		this.seen = this.saved();
+		// Add targets the selected font, the same one Use font applies: go back to the slot's own font, so
+		// Use font after Add cannot drop it.
+		this.selectOwn();
+		this.refresh();
 	}
 
 	private move(e: KeyboardEvent, step: number): void {
@@ -525,13 +619,14 @@ export class FontPicker extends Modal {
 	}
 
 	private value(f: FontInfo): SlotValue {
-		// Picking another first font keeps the fallbacks, minus one that became the first font.
-		const fallbacks = (this.plugin.data.slots[this.slot]?.fallbacks ?? []).filter((x) => x !== f.family);
+		const cur = this.plugin.data.slots[this.slot];
+		// Changing the first font loses nothing: the font that was first becomes the first fallback.
+		const next: Partial<SlotValue> = cur ? withFirstFont(cur, f.family) : { family: f.family };
 		return {
 			family: f.family,
 			weight: this.weight,
 			italic: this.italic,
-			...(fallbacks.length ? { fallbacks } : {}),
+			...(next.fallbacks?.length ? { fallbacks: next.fallbacks } : {}),
 			...(this.size === undefined ? {} : { size: this.size }),
 		};
 	}

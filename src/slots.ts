@@ -300,14 +300,29 @@ function cleanFallbacks(v: { family: string; fallbacks?: unknown }): string[] {
 	return out;
 }
 
+/** `v` with its fallbacks set to `list`, cleaned; a stack of one font has no `fallbacks` key. */
+function withFallbacks(v: SlotValue, list: string[]): SlotValue {
+	const { fallbacks, ...rest } = v;
+	const clean = cleanFallbacks({ family: v.family, fallbacks: list });
+	return clean.length ? { ...rest, fallbacks: clean } : rest;
+}
+
 /** `v` with `family` added at the end of the stack, unless the stack already has it. */
 export function withFallback(v: SlotValue, family: string): SlotValue {
-	return { ...v, fallbacks: cleanFallbacks({ family: v.family, fallbacks: [...(v.fallbacks ?? []), family] }) };
+	return withFallbacks(v, [...(v.fallbacks ?? []), family]);
 }
 
 /** `v` without `family`; the first font stays the slot's own. */
 export function withoutFallback(v: SlotValue, family: string): SlotValue {
-	return { ...v, fallbacks: (v.fallbacks ?? []).filter((f) => f !== family) };
+	return withFallbacks(v, (v.fallbacks ?? []).filter((f) => f !== family));
+}
+
+/**
+ * `v` with `family` as its first font. Nothing is lost: the font that was first becomes the first
+ * fallback, and a fallback that moves up leaves the list of fallbacks.
+ */
+export function withFirstFont(v: SlotValue, family: string): SlotValue {
+	return withFallbacks({ ...v, family }, [v.family, ...(v.fallbacks ?? [])]);
 }
 
 /**
@@ -321,7 +336,7 @@ export function movedFallback(v: SlotValue, family: string, step: number): SlotV
 	if (i < 0 || n < 0 || n >= list.length) return v;
 	list.splice(i, 1);
 	list.splice(n, 0, family);
-	return { ...v, fallbacks: list };
+	return withFallbacks(v, list);
 }
 
 /**
