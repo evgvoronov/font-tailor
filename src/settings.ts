@@ -6,7 +6,7 @@ import { renderNote } from './note';
 import { FontPicker } from './picker';
 import { SourcesModal } from './sourcesModal';
 import { SCRIPTS, missingScripts, scriptsOf } from './scripts';
-import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
+import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, stackOf, styleName, OLD_INSTALLER } from './slots';
 
 /** Settings search finds the tab by these. */
 const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
@@ -129,7 +129,7 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		this.renderLanguages();
 		this.renderSlots();
 		this.downloads?.render();
-		if (this.noteEl) renderNote(this.noteEl, scriptsOf(this.plugin.scripts), this.plugin.slots, this.plugin.info, this.plugin.adjust());
+		if (this.noteEl) renderNote(this.noteEl, scriptsOf(this.plugin.scripts), this.plugin.slots, this.plugin.info, this.plugin.adjust(), this.plugin.available);
 	}
 
 	private renderLanguages(): void {
@@ -197,8 +197,9 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	private slotRow(parent: HTMLElement, id: SlotId, desc: string): Setting {
 		const { slots } = this.plugin.data;
 		const info = this.plugin.info;
-		const set = !!slots[id];
-		const r = resolve(slots, id, info);
+		const own = slots[id];
+		const set = !!own;
+		const r = resolve(slots, id, info, this.plugin.available);
 		const row = new Setting(parent).setDesc(desc);
 		row.settingEl.dataset.row = id;
 		row.nameEl.addClass('ft-name');
@@ -208,9 +209,19 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		// Warn on the slot that sets the font, not on every slot that inherits it.
 		const font = set && r.family ? info(r.family) : undefined;
 		const missing = font ? missingScripts(font.subsets, this.plugin.scripts) : [];
-		const absent = set && r.family ? this.plugin.missing.get(r.family) : undefined;
-		if (absent) row.descEl.createDiv({ cls: 'ft-warn', text: `${absent}. Falls back to Obsidian's font.` });
-		else if (missing.length) {
+		if (own) {
+			// Every font of the slot's stack that this device cannot draw, then what is drawn instead.
+			const absent = stackOf(own).flatMap((f) => {
+				const why = this.plugin.unavailable(f);
+				return why ? [`${f}: ${why}.`] : [];
+			});
+			for (const line of absent) row.descEl.createDiv({ cls: 'ft-warn', text: line });
+			if (absent.length) {
+				const instead = r.from === id && r.family ? `Uses ${r.family} instead.` : r.from ? `Falls back to ${SLOTS[r.from].name}.` : "Falls back to Obsidian's font.";
+				row.descEl.createDiv({ cls: 'ft-warn', text: instead });
+			}
+		}
+		if (missing.length) {
 			const names = missing.map((s) => s.name).join(', ');
 			row.descEl.createDiv({ cls: 'ft-warn', text: `${names} ${missing.length === 1 ? 'falls' : 'fall'} back to another font` });
 		}
@@ -222,12 +233,18 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		// Only the slot that sets a manual size shows it; Auto shows nothing.
 		const size = slots[id]?.size;
 		const pct = size === undefined ? '' : `${Math.round(size * 100)}%`;
+		// The slot that supplies the font may list several; the button shows the one in use and names the rest.
+		const source = r.from ? slots[r.from] : undefined;
+		const stack = source ? stackOf(source) : [];
+		const rest = stack.filter((f) => f !== r.family);
+		const stackText = rest.length ? `then ${rest.join(', ')}` : '';
 		const btn = row.controlEl.createEl('button', {
 			cls: ['ft-font-btn', set ? '' : 'is-inherited'],
-			attr: { 'aria-label': `${SLOTS[id].name} font: ${family} ${meta}${pct ? `, size ${pct}` : ''}. Change`, title: `${family} · ${meta}${pct ? ` · ${pct}` : ''}` },
+			attr: { 'aria-label': `${SLOTS[id].name} font: ${family} ${meta}${stackText ? `, ${stackText}` : ''}${pct ? `, size ${pct}` : ''}. Change`, title: `${family} · ${meta}${stackText ? ` · ${stackText}` : ''}${pct ? ` · ${pct}` : ''}` },
 		});
 		btn.createSpan({ cls: 'ft-family', text: family }).setCssStyles({ ...fontCss(r), fontSizeAdjust: String(this.plugin.adjust()[id] ?? 'none') });
 		btn.createSpan({ cls: 'ft-style', text: meta });
+		if (stack.length > 1) btn.createSpan({ cls: 'ft-stack-tag', text: `+${stack.length - 1}` });
 		if (pct) btn.createSpan({ cls: 'ft-size-tag', text: pct });
 		btn.addEventListener('click', () => this.pick(id));
 		row.addExtraButton((b) => {

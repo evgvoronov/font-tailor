@@ -3,7 +3,7 @@ import { tuple } from './fonts';
 import type FontTailorPlugin from './main';
 import { keepsBlock, missingScripts, scriptsOf } from './scripts';
 import { deviceOnly, sourceLabel } from './sources';
-import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, styleName, tupleStyles, usedBy, usedFirst, weightName } from './slots';
+import { FontInfo, MAX_STACK, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, weightName } from './slots';
 
 const CATS: [string, string][] = [['all', 'All'], ['mine', 'My fonts'], ['downloaded', 'Downloaded'], ['serif', 'Serif'], ['sans', 'Sans'], ['mono', 'Mono'], ['display', 'Display'], ['hand', 'Handwriting']];
 const CAT_LABEL: Record<string, string> = Object.fromEntries(CATS);
@@ -29,6 +29,11 @@ export class FontPicker extends Modal {
 	private listEl!: HTMLElement;
 	private catsEl!: HTMLElement;
 	private styleEl!: HTMLElement;
+	private headText!: HTMLElement;
+	private stackEl!: HTMLElement;
+	/** Per row of the stack strip: move up, move down, remove. */
+	private stackBtns: HTMLButtonElement[][] = [];
+	private fallbackBtn!: ButtonComponent;
 	private applyBtn!: ButtonComponent;
 	private sampleEl!: HTMLTextAreaElement;
 	private rowObserver: IntersectionObserver | null = null;
@@ -46,7 +51,7 @@ export class FontPicker extends Modal {
 	constructor(app: App, private plugin: FontTailorPlugin, private slot: SlotId) {
 		super(app);
 		const { slots } = plugin.data;
-		const r = resolve(slots, slot, plugin.info);
+		const r = resolve(slots, slot, plugin.info, plugin.available);
 		this.selFamily = slots[slot]?.family ?? r.family;
 		this.weight = r.weight;
 		this.italic = r.italic;
@@ -56,22 +61,18 @@ export class FontPicker extends Modal {
 
 	onOpen(): void {
 		const { slots } = this.plugin.data;
-		const info = this.plugin.info;
 		const name = SLOTS[this.slot].name;
 		const cur = slots[this.slot];
 		const p = parentOf(slots, this.slot);
-		const pr = p ? resolve(slots, p, info) : null;
-		const r = resolve(slots, this.slot, info);
 		this.modalEl.addClass('ft-picker');
 		const el = this.contentEl;
 
 		const head = el.createDiv('ft-picker-head');
 		head.createEl('h2', { text: `Font for ${name}` });
-		head.createEl('p', {
-			text: cur
-				? `Now ${cur.family} ${styleName(cur.weight, cur.italic)}.` + (p ? ` Clearing it falls back to ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'}.` : ' Clearing it gives the slot back to Obsidian.')
-				: p ? `Empty now, so it uses ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'} ${styleName(r.weight, r.italic)}.` : "Empty now, so Obsidian's own font is used.",
-		});
+		this.headText = head.createEl('p');
+		this.renderHead();
+		this.stackEl = el.createDiv({ cls: 'ft-stack', attr: { role: 'list', 'aria-label': `Font stack for ${name}, in order` } });
+		this.renderStack();
 
 		const tools = el.createDiv('ft-picker-tools');
 		const search = tools.createEl('input', { type: 'search', attr: { 'aria-label': 'Search fonts', placeholder: 'Search fonts', autocomplete: 'off' } });
@@ -119,6 +120,7 @@ export class FontPicker extends Modal {
 		}
 		actions.createSpan('ft-spacer');
 		new ButtonComponent(actions).setButtonText('Cancel').onClick(() => this.close());
+		this.fallbackBtn = new ButtonComponent(actions).setButtonText('Add as fallback').onClick(() => this.addFallback());
 		this.applyBtn = new ButtonComponent(actions).setCta().setButtonText('Use font').onClick(() => this.apply());
 
 		this.scope.register([], 'ArrowDown', (e) => this.move(e, 1));
@@ -145,6 +147,143 @@ export class FontPicker extends Modal {
 		this.rowObserver?.disconnect();
 		this.moreObserver?.disconnect();
 		this.contentEl.empty();
+	}
+
+	/** What the slot shows now: its first font, then the rest of its stack in order. */
+	private renderHead(): void {
+		const { slots } = this.plugin.data;
+		const info = this.plugin.info;
+		const cur = slots[this.slot];
+		const p = parentOf(slots, this.slot);
+		const pr = p ? resolve(slots, p, info, this.plugin.available) : null;
+		if (!cur) {
+			const r = resolve(slots, this.slot, info, this.plugin.available);
+			this.headText.setText(p ? `Empty now, so it uses ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'} ${styleName(r.weight, r.italic)}.` : "Empty now, so Obsidian's own font is used.");
+			return;
+		}
+		const stack = stackOf(cur);
+		const then = stack.length > 1 ? `, then ${stack.slice(1).join(', then ')}` : '';
+		this.headText.setText(`Now ${cur.family} ${styleName(cur.weight, cur.italic)}${then}.` + (p ? ` Clearing it falls back to ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'}.` : ' Clearing it gives the slot back to Obsidian.'));
+	}
+
+	/** The saved stack of the slot, in order, when it lists more than one font. */
+	private renderStack(): void {
+		const el = this.stackEl;
+		el.empty();
+		this.stackBtns = [];
+		const v = this.plugin.data.slots[this.slot];
+		const stack = v ? stackOf(v) : [];
+		el.toggle(stack.length > 1);
+		if (stack.length < 2) return;
+		const name = SLOTS[this.slot].name;
+		stack.forEach((family, i) => {
+			const row = el.createDiv({ cls: 'ft-stack-item', attr: { role: 'listitem' } });
+			row.createSpan({ cls: 'ft-stack-name', text: `${i + 1}. ${family}` });
+			const up = this.stackButton(row, 'arrow-up', `Move ${family} up`, i === 0, () => this.restack('up', i));
+			const down = this.stackButton(row, 'arrow-down', `Move ${family} down`, i === stack.length - 1, () => this.restack('down', i));
+			const remove = this.stackButton(row, 'x', `Remove ${family} from ${name}`, false, () => this.restack('remove', i));
+			this.stackBtns.push([up, down, remove]);
+		});
+	}
+
+	private stackButton(row: HTMLElement, icon: string, label: string, disabled: boolean, onClick: () => void): HTMLButtonElement {
+		const b = row.createEl('button', { cls: 'ft-stack-btn', attr: { 'aria-label': label } });
+		setIcon(b, icon);
+		b.disabled = disabled;
+		b.addEventListener('click', onClick);
+		return b;
+	}
+
+	/** Saves the new order, or the removal, at once; the picker stays open and the keyboard stays on the same button. */
+	private restack(act: 'up' | 'down' | 'remove', index: number): void {
+		const cur = this.plugin.data.slots[this.slot];
+		if (!cur) return;
+		const stack = stackOf(cur);
+		const family = stack[index];
+		if (!family) return;
+		const to = act === 'up' ? index - 1 : act === 'down' ? index + 1 : -1;
+		if (act !== 'remove' && (to < 0 || to >= stack.length)) return;
+		const next = [...stack];
+		next.splice(index, 1);
+		if (act !== 'remove') next.splice(to, 0, family);
+		const [first, ...rest] = next;
+		if (!first) return;
+		const name = SLOTS[this.slot].name;
+		void this.plugin.changeSlots((s) => {
+			const now = s[this.slot];
+			if (!now) return;
+			const value: SlotValue = { family: first, weight: now.weight, italic: now.italic };
+			if (rest.length) value.fallbacks = rest;
+			if (now.size !== undefined) value.size = now.size;
+			s[this.slot] = value;
+		}, `${name}: ${family} ${act === 'remove' ? 'removed' : `moved ${act}`}`, this.fontsOf(next));
+		this.renderHead();
+		this.renderStack();
+		this.renderStyle();
+		// Same button of the row that moved (of the one that took its place after a removal). When that button
+		// is now disabled (the row reached an end), the other move button of the same row takes the focus.
+		const row = this.stackBtns[act === 'remove' ? Math.min(index, next.length - 1) : to];
+		const at = act === 'up' ? 0 : act === 'down' ? 1 : 2;
+		const btn = row?.[at]?.disabled ? row?.[at === 0 ? 1 : 0] : row?.[at];
+		(btn ?? (this.applyBtn.buttonEl.disabled ? null : this.applyBtn.buttonEl))?.focus();
+	}
+
+	/** Appends the selected family to the end of the slot's stack and keeps the picker open. */
+	private addFallback(): void {
+		const f = this.sel;
+		if (!f) return;
+		const cur = this.plugin.data.slots[this.slot];
+		const stack = cur ? stackOf(cur) : [];
+		if (stack.includes(f.family) || stack.length >= MAX_STACK) return;
+		const name = SLOTS[this.slot].name;
+		void this.plugin.changeSlots((s) => {
+			const now = s[this.slot];
+			if (now) {
+				s[this.slot] = { ...now, fallbacks: [...(now.fallbacks ?? []), f.family] };
+				return;
+			}
+			// An empty slot gets the style row's weight, italic and size.
+			const value: SlotValue = { family: f.family, weight: this.weight, italic: this.italic };
+			if (this.size !== undefined) value.size = this.size;
+			s[this.slot] = value;
+		}, `${name}: ${f.family} added as fallback`, this.fontsOf([...stack, f.family]));
+		this.renderHead();
+		this.renderStack();
+		this.renderStyle();
+	}
+
+	/** "Add as fallback" appends the selected family; hidden with nothing selected, disabled with a reason. */
+	private renderFallback(): void {
+		const f = this.sel;
+		const btn = this.fallbackBtn;
+		btn.buttonEl.toggle(!!f);
+		if (!f) return;
+		const v = this.plugin.data.slots[this.slot];
+		const stack = v ? stackOf(v) : [];
+		const why = stack.includes(f.family) ? 'Already in the stack' : stack.length >= MAX_STACK ? `A slot lists up to ${MAX_STACK} fonts` : '';
+		btn.setDisabled(!!why);
+		if (why) btn.buttonEl.setAttr('title', why);
+		else btn.buttonEl.removeAttribute('title');
+	}
+
+	/** The FontInfo of each family, so a fallback that is never applied is still known after a save and in a preview. */
+	private fontsOf(families: string[]): FontInfo[] {
+		const out: FontInfo[] = [];
+		for (const family of families) {
+			const f = this.plugin.info(family) ?? this.fonts.find((x) => x.family === family);
+			if (f) out.push(f);
+		}
+		return out;
+	}
+
+	/** The saved fallbacks that stay behind the chosen family. */
+	private keptFallbacks(f: FontInfo): string[] {
+		return (this.plugin.data.slots[this.slot]?.fallbacks ?? []).filter((x) => x !== f.family);
+	}
+
+	/** The chosen font plus the FontInfo of every fallback the value keeps. */
+	private stackFonts(f: FontInfo): FontInfo[] {
+		return [f, ...this.fontsOf(this.keptFallbacks(f))];
 	}
 
 	/** Local fonts first (fewer, and the user put them there), then Google by popularity. */
@@ -336,6 +475,8 @@ export class FontPicker extends Modal {
 
 	private move(e: KeyboardEvent, step: number): void {
 		if (!this.list.length) return;
+		// The stack strip has its own buttons; arrowing through it must not move the font list.
+		if ((e.target as HTMLElement | null)?.closest?.('.ft-stack')) return;
 		e.preventDefault();
 		const i = this.sel ? this.list.indexOf(this.sel) : -1;
 		const n = Math.max(0, Math.min(this.list.length - 1, i + step));
@@ -390,6 +531,7 @@ export class FontPicker extends Modal {
 		if (!f) {
 			el.createSpan({ text: this.fonts.length ? 'Choose a font above.' : '' });
 			this.applyBtn.setDisabled(true).setButtonText('Use font');
+			this.renderFallback();
 			return;
 		}
 		this.weight = nearestWeight(f.weights, this.weight);
@@ -415,7 +557,7 @@ export class FontPicker extends Modal {
 			el.createSpan({ text: f.italics.length ? `No italic at ${this.weight}. Obsidian would slant it.` : 'No true italic. Obsidian would slant the upright.' });
 		}
 		this.renderSize(el);
-		if (this.drafting) this.plugin.previewSlot(this.slot, this.value(f), f);
+		if (this.drafting) this.plugin.previewSlot(this.slot, this.value(f), this.stackFonts(f));
 		if ((f.source ?? 'google') === 'google') {
 			const note = el.createSpan({ cls: 'ft-download-note' });
 			const t = tuple(this.weight, this.italic && f.italics.includes(this.weight));
@@ -426,6 +568,7 @@ export class FontPicker extends Modal {
 			}).catch(() => note.setText('Needs a connection to download'));
 		}
 		this.applyBtn.setDisabled(false).setButtonText(`Use ${f.family} ${styleName(this.weight, this.italic)}`);
+		this.renderFallback();
 	}
 
 	/** "Size: Auto" with a slider; dragging shows the size live in the notes and the settings preview. */
@@ -443,7 +586,7 @@ export class FontPicker extends Modal {
 		const preview = () => {
 			show();
 			this.drafting = true;
-			if (this.sel) this.plugin.previewSlot(this.slot, this.value(this.sel), this.sel);
+			if (this.sel) this.plugin.previewSlot(this.slot, this.value(this.sel), this.stackFonts(this.sel));
 		};
 		show();
 		slider.sliderEl.addEventListener('input', () => {
@@ -462,18 +605,24 @@ export class FontPicker extends Modal {
 		}
 	}
 
+	/** The slot value the selection would save: the chosen font with the saved fallbacks after it. */
 	private value(f: FontInfo): SlotValue {
-		return { family: f.family, weight: this.weight, italic: this.italic, ...(this.size === undefined ? {} : { size: this.size }) };
+		const value: SlotValue = { family: f.family, weight: this.weight, italic: this.italic };
+		const kept = this.keptFallbacks(f);
+		if (kept.length) value.fallbacks = kept;
+		if (this.size !== undefined) value.size = this.size;
+		return value;
 	}
 
 	private apply(): void {
 		const f = this.sel;
 		if (!f) return;
 		const value = this.value(f);
+		const fonts = this.stackFonts(f);
 		const drafting = this.drafting;
 		this.drafting = false;
 		this.close();
-		void this.plugin.changeSlots((s) => (s[this.slot] = value), `${SLOTS[this.slot].name}: ${f.family} ${styleName(value.weight, value.italic)}${value.size ? `, ${Math.round(value.size * 100)}%` : ''}`, f);
+		void this.plugin.changeSlots((s) => (s[this.slot] = value), `${SLOTS[this.slot].name}: ${f.family} ${styleName(value.weight, value.italic)}${value.size ? `, ${Math.round(value.size * 100)}%` : ''}`, fonts);
 		// changeSlots has stored the value already, so ending the draft shows no flash of the old one.
 		if (drafting) this.plugin.previewSlot(this.slot, null);
 	}

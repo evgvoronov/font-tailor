@@ -374,7 +374,8 @@ button.ft-font-btn.is-inherited {
 button.ft-font-btn.is-inherited:hover {
 	background: var(--background-modifier-hover);
 }
-.ft-font-btn .ft-size-tag {
+.ft-font-btn .ft-size-tag,
+.ft-font-btn .ft-stack-tag {
 	flex: none;
 	padding: 0 4px;
 	border-radius: var(--radius-s);
@@ -736,6 +737,61 @@ button.ft-weight.is-active {
 }
 .ft-foot-actions .ft-spacer {
 	flex: 1;
+}
+
+/* Picker: the slot's font stack, in order, each row with move up, move down and remove. */
+.ft-stack {
+	display: flex;
+	flex-direction: column;
+	flex: none;
+	gap: 4px;
+	margin: 0;
+	padding: 0 20px 12px;
+	list-style: none;
+}
+.ft-stack-item {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 28px;
+	padding: 0 4px 0 10px;
+	border-radius: var(--radius-s);
+	background: var(--background-modifier-form-field);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-normal);
+}
+.ft-stack-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+button.ft-stack-btn {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	background: none;
+	box-shadow: none;
+	color: var(--text-muted);
+	cursor: var(--cursor);
+}
+button.ft-stack-btn:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+button.ft-stack-btn:disabled {
+	background: none;
+	color: var(--text-faint);
+	cursor: default;
+}
+.ft-stack-btn svg {
+	width: 14px;
+	height: 14px;
 }
 button.ft-linkish {
 	background: none;
