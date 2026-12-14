@@ -1,6 +1,7 @@
 import { App, Platform, normalizePath } from 'obsidian';
 import { FontMeta, Reader, SCRIPT_PROBES, readFontFile } from './fontfile';
 import type { FontInfo, LocalFile, Source } from './slots';
+import { quoted } from './stack';
 
 export const FONT_FILE = /\.(ttf|otf|ttc|woff2?)$/i;
 
@@ -228,8 +229,8 @@ export function renders(doc: Document, family: string, text: string): boolean {
 		ctx.font = font;
 		return ctx.measureText(text).width;
 	};
-	const mono = w(`40px "${family}", monospace`);
-	const serif = w(`40px "${family}", serif`);
+	const mono = w(`40px ${quoted(family)}, monospace`);
+	const serif = w(`40px ${quoted(family)}, serif`);
 	return mono === serif && (mono !== w('40px monospace') || serif !== w('40px serif'));
 }
 
