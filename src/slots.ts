@@ -293,9 +293,10 @@ function cleanFallbacks(v: { family: string; fallbacks?: unknown }): string[] {
 	const seen = new Set<string>([v.family]);
 	const out: string[] = [];
 	for (const f of Array.isArray(v.fallbacks) ? v.fallbacks : []) {
-		if (typeof f !== 'string' || !f.trim() || seen.has(f)) continue;
-		seen.add(f);
-		out.push(f);
+		const name = typeof f === 'string' ? f.trim() : '';
+		if (!name || seen.has(name)) continue;
+		seen.add(name);
+		out.push(name);
 	}
 	return out;
 }
@@ -318,22 +319,23 @@ export function withoutFallback(v: SlotValue, family: string): SlotValue {
 }
 
 /**
- * `v` with `family` as its first font. The font that was first is replaced, not kept: trying out fonts
- * must not grow the stack. The fallbacks stay, minus one that moved up to first.
+ * `v` with `family` as its first font. A new font replaces the first one: trying out fonts must not grow
+ * the stack. A fallback that moves up to first swaps places with the old first font, so nothing is lost.
  */
 export function withFirstFont(v: SlotValue, family: string): SlotValue {
-	return withFallbacks({ ...v, family }, v.fallbacks ?? []);
+	const list = v.fallbacks ?? [];
+	return withFallbacks({ ...v, family }, list.includes(family) ? list.map((f) => (f === family ? v.family : f)) : list);
 }
 
 /**
- * The fallbacks a slot keeps when it starts using `family`: its own, or, when the slot is empty and picks
- * the font it already inherits, the fallbacks it inherits.
+ * What a slot saves when it starts using `pick` (family, weight, italic, size): `pick` as the first font of
+ * the slot's stack. An empty slot that picks the font it already inherits keeps the stack it inherits.
  */
-export function keptFallbacks(values: SlotValues, id: SlotId, family: string, info: FontLookup = () => undefined): string[] {
+export function usedFont(values: SlotValues, id: SlotId, pick: SlotValue, info: FontLookup = () => undefined): SlotValue {
 	const cur = values[id];
-	if (cur) return cur.fallbacks ?? [];
 	const r = resolve(values, id, info);
-	return r.family === family ? r.fallbacks : [];
+	const [first, ...rest] = cur ? stackOf(cur) : r.family === pick.family ? [r.family, ...r.fallbacks] : [];
+	return first ? withFirstFont({ ...pick, family: first, fallbacks: rest }, pick.family) : pick;
 }
 
 /**
@@ -356,8 +358,10 @@ export function movedFallback(v: SlotValue, family: string, step: number): SlotV
  */
 export function loadSlots(saved: SlotValues | undefined): SlotValues {
 	const out: SlotValues = {};
-	for (const [id, v] of Object.entries(saved ?? {}) as [SlotId, SlotValue][]) {
-		const { size, fallbacks, ...rest } = v;
+	for (const [id, v] of Object.entries(saved ?? {}) as [SlotId, SlotValue | null][]) {
+		// A hand-edited or broken entry is skipped; the other slots still load.
+		if (!v || typeof v !== 'object' || typeof v.family !== 'string' || !v.family.trim()) continue;
+		const { size, fallbacks, ...rest } = { ...v, family: v.family.trim() };
 		// Settings saved before fallback stacks stay as they are; a stack that is there is cleaned, and an
 		// empty one is dropped.
 		const value: SlotValue = fallbacks === undefined ? rest : withFallbacks(rest, fallbacks);

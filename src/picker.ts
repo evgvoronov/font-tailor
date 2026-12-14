@@ -3,7 +3,7 @@ import { tuple } from './fonts';
 import type FontTailorPlugin from './main';
 import { keepsBlock, missingScripts, scriptsOf } from './scripts';
 import { deviceOnly, sourceLabel } from './sources';
-import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, keptFallbacks, movedFallback, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, weightName, withFallback, withFirstFont, withoutFallback } from './slots';
+import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, movedFallback, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, usedFont, weightName, withFallback, withoutFallback } from './slots';
 import { quoted } from './stack';
 
 const CATS: [string, string][] = [['all', 'All'], ['mine', 'My fonts'], ['downloaded', 'Downloaded'], ['serif', 'Serif'], ['sans', 'Sans'], ['mono', 'Mono'], ['display', 'Display'], ['hand', 'Handwriting']];
@@ -622,18 +622,8 @@ export class FontPicker extends Modal {
 	}
 
 	private value(f: FontInfo): SlotValue {
-		const { slots } = this.plugin.data;
-		// Use font replaces the first font and keeps the fallbacks; an empty slot that picks the font it
-		// already inherits keeps the fallbacks it inherits.
-		const base: SlotValue = { family: f.family, weight: this.weight, italic: this.italic, fallbacks: keptFallbacks(slots, this.slot, f.family, this.plugin.info) };
-		const { fallbacks } = withFirstFont(base, f.family);
-		return {
-			family: f.family,
-			weight: this.weight,
-			italic: this.italic,
-			...(fallbacks?.length ? { fallbacks } : {}),
-			...(this.size === undefined ? {} : { size: this.size }),
-		};
+		const pick: SlotValue = { family: f.family, weight: this.weight, italic: this.italic, ...(this.size === undefined ? {} : { size: this.size }) };
+		return usedFont(this.plugin.data.slots, this.slot, pick, this.plugin.info);
 	}
 
 	private apply(): void {
