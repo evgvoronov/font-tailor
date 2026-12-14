@@ -6,12 +6,22 @@ export type SlotId =
 	| 'interface'
 	| 'mono' | 'mono.inline' | 'mono.block';
 
+/** A slot lists at most this many fonts, the first one included. */
+export const MAX_STACK = 5;
+
 export interface SlotValue {
 	family: string;
 	weight: number;
 	italic: boolean;
 	/** Manual size factor, SIZE_MIN to SIZE_MAX. Unset means Auto. */
 	size?: number;
+	/** Fonts tried in order when `family` is not on this device. Absent for a single-font slot. */
+	fallbacks?: string[];
+}
+
+/** The slot's fonts in order. */
+export function stackOf(v: SlotValue): string[] {
+	return v.fallbacks?.length ? [v.family, ...v.fallbacks] : [v.family];
 }
 
 export const SIZE_MIN = 0.8;
@@ -87,6 +97,26 @@ export interface FontInfo {
 
 export type FontLookup = (family: string) => FontInfo | undefined;
 
+/** Can this family be drawn on this device right now? */
+export type Available = (family: string) => boolean;
+
+/** What this device can draw right now, per source. */
+export interface Device {
+	/** Google: the family's files are on disk. */
+	downloaded(family: string): boolean;
+	/** Vault or folder: every file of the family could be read and loaded here. */
+	readable(family: string): boolean;
+	/** System: the family draws text here. */
+	installed(family: string): boolean;
+}
+
+export function availability(info: FontLookup, device: Device): Available {
+	return (family) => {
+		const source = info(family)?.source ?? 'google';
+		return source === 'google' ? device.downloaded(family) : source === 'system' ? device.installed(family) : device.readable(family);
+	};
+}
+
 export interface Resolved {
 	/** null means Obsidian's own font. */
 	family: string | null;
@@ -126,13 +156,22 @@ export function nearestWeight(weights: number[], want: number): number {
 	return weights.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a), weights[0] ?? want);
 }
 
-export function resolve(values: SlotValues, id: SlotId, info: FontLookup = () => undefined): Resolved {
+/**
+ * What a slot draws. A set slot applies the first font of its stack that `available` accepts, and only that
+ * family goes into the CSS; a fallback's weight is snapped to its own weights. With no listed font available
+ * the slot behaves as an empty one and inherits its parent chain, down to Obsidian's own font.
+ */
+export function resolve(values: SlotValues, id: SlotId, info: FontLookup = () => undefined, available: Available = () => true): Resolved {
 	const role = slotRole(id);
 	const v = values[id];
-	if (v) return { family: v.family, weight: v.weight, italic: v.italic, from: id, role, wantWeight: v.weight };
+	const applied = v ? stackOf(v).find((f) => available(f)) : undefined;
+	if (v && applied) {
+		const font = applied === v.family ? undefined : info(applied);
+		return { family: applied, weight: font ? nearestWeight(font.weights, v.weight) : v.weight, italic: v.italic, from: id, role, wantWeight: v.weight };
+	}
 	const p = parentOf(values, id);
 	const own = ownOf(values, id);
-	const base = p ? resolve(values, p, info) : { family: null, weight: 400, italic: false, from: null };
+	const base = p ? resolve(values, p, info, available) : { family: null, weight: 400, italic: false, from: null };
 	const want = own.weight ?? base.weight;
 	const font = base.family ? info(base.family) : undefined;
 	return {
@@ -143,6 +182,35 @@ export function resolve(values: SlotValues, id: SlotId, info: FontLookup = () =>
 		role,
 		wantWeight: want,
 	};
+}
+
+/**
+ * Every font the slots ask for and the styles it needs, whether or not it is on this device. Downloads use
+ * this, so a font that is not here yet is still fetched. A set slot contributes every font of its stack at
+ * the slot's weight and italic; an empty slot contributes what resolve() gives.
+ */
+export function neededStyles(values: SlotValues, info: FontLookup): Map<string, { weight: number; italic: boolean }[]> {
+	const needed = new Map<string, { weight: number; italic: boolean }[]>();
+	const add = (family: string, weight: number, italic: boolean) => {
+		const font = info(family);
+		if (!font) return;
+		const w = nearestWeight(font.weights, weight);
+		// No true italic at this weight: ask for the upright and let the browser slant it.
+		const style = { weight: w, italic: italic && font.italics.includes(w) };
+		const styles = needed.get(family) ?? [];
+		if (!styles.some((s) => s.weight === style.weight && s.italic === style.italic)) styles.push(style);
+		needed.set(family, styles);
+	};
+	for (const id of SLOT_IDS) {
+		const v = values[id];
+		if (v) {
+			for (const family of stackOf(v)) add(family, v.weight, v.italic);
+			continue;
+		}
+		const r = resolve(values, id, info);
+		if (r.family) add(r.family, r.weight, r.italic);
+	}
+	return needed;
 }
 
 /** Does `slot` decide the font of text that belongs to `target`? Walks up until a set slot stops the chain. */
@@ -186,12 +254,13 @@ export interface Downloaded {
 	scripts: string[];
 }
 
-/** Family to the set slots that chose it, in slot order. Slots that only inherit a font are left out. */
+/** Family to the set slots that list it, in slot order. Every font of a stack counts, so a fallback is in use too. Slots that only inherit a font are left out. */
 export function usedBy(values: SlotValues): Map<string, SlotId[]> {
 	const used = new Map<string, SlotId[]>();
 	for (const id of SLOT_IDS) {
 		const v = values[id];
-		if (v) used.set(v.family, [...(used.get(v.family) ?? []), id]);
+		if (!v) continue;
+		for (const family of new Set(stackOf(v))) used.set(family, [...(used.get(family) ?? []), id]);
 	}
 	return used;
 }
@@ -230,8 +299,8 @@ export function formatSize(bytes: number): string {
 const INLINE: SlotId[] = ['text.italic', 'text.bold', 'text.boldItalic', 'mono.inline'];
 
 /** Manual size of a slot: its own, or that of the slot it takes its font from. Undefined means Auto. */
-export function slotSize(values: SlotValues, id: SlotId, info: FontLookup = () => undefined): number | undefined {
-	const from = resolve(values, id, info).from;
+export function slotSize(values: SlotValues, id: SlotId, info: FontLookup = () => undefined, available: Available = () => true): number | undefined {
+	const from = resolve(values, id, info, available).from;
 	return from ? values[from]?.size : undefined;
 }
 
@@ -241,15 +310,15 @@ export function slotSize(values: SlotValues, id: SlotId, info: FontLookup = () =
  * Auto, inline slots only: as tall as the Text around it (Text's own size included), and with `match`
  * a different family gets Text's x-height. Block slots on Auto are left alone.
  */
-export function sizeAdjust(values: SlotValues, info: FontLookup, ratio: (r: Resolved) => number | undefined, match: boolean): Partial<Record<SlotId, number>> {
-	const text = resolve(values, 'text', info);
-	const textSize = slotSize(values, 'text', info) ?? 1;
+export function sizeAdjust(values: SlotValues, info: FontLookup, ratio: (r: Resolved) => number | undefined, match: boolean, available: Available = () => true): Partial<Record<SlotId, number>> {
+	const text = resolve(values, 'text', info, available);
+	const textSize = slotSize(values, 'text', info, available) ?? 1;
 	const times = (r: number | undefined, f: number) => (r === undefined ? undefined : Math.round(r * f * 1000) / 1000);
 	const out: Partial<Record<SlotId, number>> = {};
 	for (const id of SLOT_IDS) {
-		const r = resolve(values, id, info);
+		const r = resolve(values, id, info, available);
 		if (!r.family) continue;
-		const size = slotSize(values, id, info);
+		const size = slotSize(values, id, info, available);
 		let a: number | undefined;
 		if (size !== undefined) a = times(ratio(r), size);
 		else if (INLINE.includes(id)) {
@@ -276,12 +345,34 @@ export function sizeAdjustSupported(css: { supports?: (property: string, value: 
 	}
 }
 
-/** Slots as any version saved them. 1.0 had no size; a size outside the slider's range is dropped. */
+/**
+ * Slots as any version saved them. 1.0 had no size; 1.2 had no fallback stack. Each slot is rebuilt from its
+ * cleaned stack (trimmed, no blanks, no duplicates, at most MAX_STACK), and a size outside the slider's range
+ * is dropped. A slot whose family is not a usable string goes.
+ */
 export function loadSlots(saved: SlotValues | undefined): SlotValues {
 	const out: SlotValues = {};
 	for (const [id, v] of Object.entries(saved ?? {}) as [SlotId, SlotValue][]) {
-		const { size, ...rest } = v;
-		out[id] = typeof size === 'number' && size >= SIZE_MIN && size <= SIZE_MAX ? { ...rest, size } : rest;
+		if (!v || typeof v !== 'object' || typeof v.family !== 'string' || !v.family.trim()) continue;
+		const seen = new Set<string>();
+		const stack: string[] = [];
+		for (const name of [v.family, ...(Array.isArray(v.fallbacks) ? v.fallbacks : [])]) {
+			if (typeof name !== 'string' || stack.length >= MAX_STACK) continue;
+			const clean = name.trim();
+			if (!clean || seen.has(clean)) continue;
+			seen.add(clean);
+			stack.push(clean);
+		}
+		const [family, ...fallbacks] = stack;
+		if (!family) continue;
+		const size = v.size;
+		out[id] = {
+			family,
+			weight: v.weight,
+			italic: v.italic,
+			...(fallbacks.length ? { fallbacks } : {}),
+			...(typeof size === 'number' && size >= SIZE_MIN && size <= SIZE_MAX ? { size } : {}),
+		};
 	}
 	return out;
 }

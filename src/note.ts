@@ -1,6 +1,6 @@
 import { fontCss } from './apply';
 import { Script } from './scripts';
-import { FontLookup, SLOTS, SlotId, SlotValues, resolve, styleName } from './slots';
+import { Available, FontLookup, SLOTS, SlotId, SlotValues, resolve, styleName } from './slots';
 
 /** Splits a sample line on *italic*, **bold**, ***bold italic*** and `code`. */
 export function parseLine(line: string): { text: string; slot: SlotId }[] {
@@ -19,10 +19,10 @@ export function parseLine(line: string): { text: string; slot: SlotId }[] {
 }
 
 /** A sample note with one line per chosen script. Every part carries data-slot so hover and click can find it. */
-export function renderNote(el: HTMLElement, scripts: Script[], values: SlotValues, info: FontLookup, adjust: Partial<Record<SlotId, number>> = {}): void {
+export function renderNote(el: HTMLElement, scripts: Script[], values: SlotValues, info: FontLookup, adjust: Partial<Record<SlotId, number>> = {}, available: Available = () => true): void {
 	el.empty();
 	const part = <K extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: K, slot: SlotId, text: string) => {
-		const r = resolve(values, slot, info);
+		const r = resolve(values, slot, info, available);
 		const node = parent.createEl(tag, { text, attr: { 'data-slot': slot, tabindex: '0', role: 'button' } });
 		node.setCssStyles({ ...fontCss(r), fontSizeAdjust: String(adjust[slot] ?? 'none') });
 		node.title = `${SLOTS[slot].name}: ${r.family ?? 'Obsidian default'} ${styleName(r.weight, r.italic)}`;

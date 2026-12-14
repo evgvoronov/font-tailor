@@ -6,7 +6,7 @@ import { defaultScripts, keepsBlock } from './scripts';
 import { FONT_FILE, IMPORT_FOLDER, SourceSettings, defaultSources, measureScripts, nodeFs, renders, scanDeviceFolders, scanSystem, scanVault } from './sources';
 import { readFontFile } from './fontfile';
 import { FontTailorSettingTab } from './settings';
-import { FontInfo, Resolved, SLOT_IDS, SlotId, SlotValue, SlotValues, exRatio, loadSlots, nearestWeight, OLD_INSTALLER, resolve, sizeAdjust, usedBy } from './slots';
+import { Available, Device, FontInfo, Resolved, SlotId, SlotValue, SlotValues, availability, exRatio, loadSlots, neededStyles, OLD_INSTALLER, sizeAdjust, usedBy } from './slots';
 
 interface Data {
 	slots: SlotValues;
@@ -42,10 +42,12 @@ export default class FontTailorPlugin extends Plugin {
 	private buffers = new Map<string, ArrayBuffer | null>();
 	/** Family to why its font is not on this device. */
 	readonly missing = new Map<string, string>();
+	/** Families whose font file would not load this session. Never registered again, so the catch cannot loop. */
+	private broken = new Set<string>();
 	/** x-height / font-size per font and style, measured in the main window; NaN when it could not be. */
 	private ratios = new Map<string, number>();
 	/** A slot value the picker shows live while its size slider moves; not saved. */
-	private draft: { slot: SlotId; value: SlotValue; font: FontInfo } | null = null;
+	private draft: { slot: SlotId; value: SlotValue; fonts: FontInfo[] } | null = null;
 	private warnedOldInstaller = false;
 
 	async onload() {
@@ -87,16 +89,34 @@ export default class FontTailorPlugin extends Plugin {
 		this.applyFonts();
 	}
 
-	info = (family: string): FontInfo | undefined => this.data.fonts[family] ?? (this.draft?.font.family === family ? this.draft.font : this.byName.get(family));
+	info = (family: string): FontInfo | undefined =>
+		this.data.fonts[family] ?? this.draft?.fonts.find((f) => f.family === family) ?? this.byName.get(family);
+
+	/** What this device can draw: Google files on disk, local files that loaded, system fonts that render. `missing` is filled by applyFonts(). */
+	private readonly device: Device = {
+		downloaded: (family) => !!this.data.files[family]?.faces.length,
+		readable: (family) => !this.missing.has(family),
+		installed: (family) => !!nodeFs() && !this.missing.has(family),
+	};
+	private readonly onDevice: Available = availability(this.info, this.device);
+
+	/** First listed font a slot can use here. A font the picker is previewing counts, since the picker loads its own faces. */
+	readonly available: Available = (family) => this.draft?.fonts.some((f) => f.family === family) === true || this.onDevice(family);
+
+	/** Why a listed family cannot be drawn here right now, or undefined when it can. */
+	unavailable(family: string): string | undefined {
+		if (this.available(family)) return undefined;
+		return (this.info(family)?.source ?? 'google') === 'google' ? 'Not downloaded yet' : this.missing.get(family) ?? 'Not on this device';
+	}
 
 	/** The slots as they look now: the saved ones plus the picker's draft. */
 	get slots(): SlotValues {
 		return this.draft ? { ...this.data.slots, [this.draft.slot]: this.draft.value } : this.data.slots;
 	}
 
-	/** Shows `value` in `slot` everywhere without saving it; null ends the preview. */
-	previewSlot(slot: SlotId, value: SlotValue | null, font?: FontInfo): void {
-		this.draft = value && font ? { slot, value, font } : null;
+	/** Shows `value` in `slot` everywhere without saving it; null ends the preview. The whole stack is kept. */
+	previewSlot(slot: SlotId, value: SlotValue | null, fonts: FontInfo[] | FontInfo = []): void {
+		this.draft = value ? { slot, value, fonts: Array.isArray(fonts) ? fonts : [fonts] } : null;
 		this.applyFonts();
 		this.onChange?.();
 	}
@@ -298,10 +318,10 @@ export default class FontTailorPlugin extends Plugin {
 		return this.catalog;
 	}
 
-	/** Changes the slots, applies them and offers Undo in a notice. */
-	async changeSlots(change: (slots: SlotValues) => void, message: string, font?: FontInfo): Promise<void> {
+	/** Changes the slots, applies them and offers Undo in a notice. Every passed font is stored, so a fallback that is never applied is still known at startup. */
+	async changeSlots(change: (slots: SlotValues) => void, message: string, fonts: FontInfo[] | FontInfo = []): Promise<void> {
 		const prev = structuredClone(this.data.slots);
-		if (font) this.data.fonts[font.family] = font;
+		for (const f of Array.isArray(fonts) ? fonts : [fonts]) this.data.fonts[f.family] = f;
 		change(this.data.slots);
 		await this.commit();
 		notify(message, () => {
@@ -329,9 +349,14 @@ export default class FontTailorPlugin extends Plugin {
 		this.missing.clear();
 		const adapter = this.app.vault.adapter;
 		const main = this.app.workspace.containerEl.doc;
+		// Every font of every stack, so a fallback that is never applied is known to be missing or not.
 		for (const family of this.usedFamilies().keys()) {
 			const info = this.info(family);
 			const source = info?.source ?? 'google';
+			if (this.broken.has(family)) {
+				this.missing.set(family, BROKEN_FONT);
+				continue;
+			}
 			if (source === 'google') {
 				for (const f of this.data.files[family]?.faces ?? []) {
 					const src = `url("${adapter.getResourcePath(f.file)}")${f.format ? ` format("${f.format}")` : ''}`;
@@ -347,18 +372,27 @@ export default class FontTailorPlugin extends Plugin {
 						continue;
 					}
 					for (const doc of this.docs) {
-						this.faces.add(doc, family, src, d)?.load().catch(() => {
-							if (this.missing.has(family)) return;
-							this.missing.set(family, 'Font file is missing from the vault');
-							this.onChange?.();
-						});
+						this.faces.add(doc, family, src, d)?.load().catch(() => this.markBroken(family));
 					}
 				}
 			}
 		}
-		this.body.apply([...this.docs].map((d) => d.body), this.slots, this.info, this.adjust(), this.data.forceFonts === true);
+		this.body.apply([...this.docs].map((d) => d.body), this.slots, this.info, this.adjust(), this.data.forceFonts === true, this.available);
 		if (JSON.stringify([...this.missing]) !== before) this.onChange?.();
 		void this.measureRatios();
+	}
+
+	/**
+	 * A font file that would not load: the family is dropped for this session and the fonts are applied again,
+	 * so its slots fall to the next font of their stack. The family is never registered again, so this runs
+	 * once per family per session.
+	 */
+	private markBroken(family: string): void {
+		if (this.broken.has(family)) return;
+		this.broken.add(family);
+		this.missing.set(family, BROKEN_FONT);
+		this.onChange?.();
+		this.applyFonts();
 	}
 
 	/** font-size-adjust per slot (manual sizes and x-height matching); fonts not measured yet are left out. */
@@ -366,7 +400,7 @@ export default class FontTailorPlugin extends Plugin {
 		return sizeAdjust(this.slots, this.info, (r) => {
 			const v = this.ratios.get(ratioKey(r));
 			return v && v > 0 ? v : undefined;
-		}, this.data.matchXHeight !== false);
+		}, this.data.matchXHeight !== false, this.available);
 	}
 
 	async setMatchXHeight(on: boolean): Promise<void> {
@@ -388,7 +422,7 @@ export default class FontTailorPlugin extends Plugin {
 		sizeAdjust(this.slots, this.info, (r) => {
 			if (all || !this.ratios.has(ratioKey(r))) want.set(ratioKey(r), r);
 			return 1;
-		}, this.data.matchXHeight !== false);
+		}, this.data.matchXHeight !== false, this.available);
 		if (!want.size) return;
 		const doc = this.app.workspace.containerEl.doc;
 		let changed = false;
@@ -417,19 +451,10 @@ export default class FontTailorPlugin extends Plugin {
 		return this.usedFamilies(this.data.slots).has(family);
 	}
 
-	/** Family to the css2 tuples its slots need. */
+	/** Family to the css2 tuples its slots need. Every font of every stack, whether or not it is on this device. */
 	private usedFamilies(values = this.slots): Map<string, Set<string>> {
 		const used = new Map<string, Set<string>>();
-		for (const id of SLOT_IDS) {
-			const r = resolve(values, id, this.info);
-			const font = r.family ? this.info(r.family) : undefined;
-			if (!r.family || !font) continue;
-			const weight = font.weights.includes(r.weight) ? r.weight : nearestWeight(font.weights, r.weight);
-			const set = used.get(r.family) ?? new Set();
-			// No true italic at this weight: fetch the upright and let the browser slant it.
-			set.add(tuple(weight, r.italic && font.italics.includes(weight)));
-			used.set(r.family, set);
-		}
+		for (const [family, styles] of neededStyles(values, this.info)) used.set(family, new Set(styles.map((s) => tuple(s.weight, s.italic))));
 		return used;
 	}
 
@@ -467,6 +492,9 @@ export default class FontTailorPlugin extends Plugin {
 		this.onChange?.();
 	}
 }
+
+/** Why a font whose file could not be loaded is not drawn. */
+const BROKEN_FONT = 'Font file is missing from the vault';
 
 /** A notice with an Undo button. */
 function notify(message: string, undo: () => void): void {

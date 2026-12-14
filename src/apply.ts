@@ -1,4 +1,4 @@
-import { FontLookup, Resolved, SlotId, SlotValues, resolve } from './slots';
+import { Available, FontLookup, Resolved, SlotId, SlotValues, resolve } from './slots';
 
 // What Obsidian itself would use, so glyphs the chosen font lacks fall back to the user's normal font.
 const FALLBACK: Record<Resolved['role'], string> = {
@@ -31,11 +31,11 @@ export class BodyFonts {
 	private applied: { body: HTMLElement; props: string[]; classes: string[] }[] = [];
 
 	/** `adjust` is font-size-adjust per slot, from sizeAdjust(). `force` turns on the ft-force rules in styles.css, which outrank theme selectors. */
-	apply(bodies: HTMLElement[], values: SlotValues, info: FontLookup, adjust: Partial<Record<SlotId, number>> = {}, force = false): void {
+	apply(bodies: HTMLElement[], values: SlotValues, info: FontLookup, adjust: Partial<Record<SlotId, number>> = {}, force = false, available: Available = () => true): void {
 		const props: Record<string, string> = {};
 		const classes: string[] = [];
 		for (const id of new Set([...Object.keys(CLASS_KEY), ...Object.keys(OBSIDIAN_VAR), ...HEADINGS] as SlotId[])) {
-			const r = resolve(values, id, info);
+			const r = resolve(values, id, info, available);
 			if (!r.family) continue;
 			const stack = fontStack(r);
 			const weight = String(r.weight);
