@@ -1,15 +1,5 @@
 import { FontLookup, Resolved, SlotId, SlotValues, resolve } from './slots';
-
-// What Obsidian itself would use, so glyphs the chosen font lacks fall back to the user's normal font.
-const FALLBACK: Record<Resolved['role'], string> = {
-	text: 'var(--font-text-override), var(--font-text-theme), var(--font-default)',
-	interface: 'var(--font-interface-override), var(--font-interface-theme), var(--font-default)',
-	mono: 'var(--font-monospace-override), var(--font-monospace-theme), var(--font-monospace-default)',
-};
-
-export function fontStack(r: Resolved): string {
-	return r.family ? `"${r.family}", ${FALLBACK[r.role]}` : FALLBACK[r.role];
-}
+import { fontStack } from './stack';
 
 export function fontCss(r: Resolved): Partial<CSSStyleDeclaration> {
 	return { fontFamily: fontStack(r), fontWeight: String(r.weight), fontStyle: r.italic ? 'italic' : 'normal' };

@@ -1,5 +1,6 @@
 import { Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
-import { BodyFonts, fontCss, fontStack } from './apply';
+import { BodyFonts, fontCss } from './apply';
+import { fontStack } from './stack';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
 import { defaultScripts, keepsBlock } from './scripts';
@@ -417,18 +418,21 @@ export default class FontTailorPlugin extends Plugin {
 		return this.usedFamilies(this.data.slots).has(family);
 	}
 
-	/** Family to the css2 tuples its slots need. */
+	/** Family to the css2 tuples its slots need. Every font of a slot's stack counts, fallbacks included. */
 	private usedFamilies(values = this.slots): Map<string, Set<string>> {
 		const used = new Map<string, Set<string>>();
 		for (const id of SLOT_IDS) {
 			const r = resolve(values, id, this.info);
-			const font = r.family ? this.info(r.family) : undefined;
-			if (!r.family || !font) continue;
-			const weight = font.weights.includes(r.weight) ? r.weight : nearestWeight(font.weights, r.weight);
-			const set = used.get(r.family) ?? new Set();
-			// No true italic at this weight: fetch the upright and let the browser slant it.
-			set.add(tuple(weight, r.italic && font.italics.includes(weight)));
-			used.set(r.family, set);
+			if (!r.family) continue;
+			for (const family of [r.family, ...r.fallbacks]) {
+				const font = this.info(family);
+				if (!font) continue;
+				const weight = font.weights.includes(r.weight) ? r.weight : nearestWeight(font.weights, r.weight);
+				const set = used.get(family) ?? new Set();
+				// No true italic at this weight: fetch the upright and let the browser slant it.
+				set.add(tuple(weight, r.italic && font.italics.includes(weight)));
+				used.set(family, set);
+			}
 		}
 		return used;
 	}

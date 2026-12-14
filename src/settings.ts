@@ -6,7 +6,7 @@ import { renderNote } from './note';
 import { FontPicker } from './picker';
 import { SourcesModal } from './sourcesModal';
 import { SCRIPTS, missingScripts, scriptsOf } from './scripts';
-import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, styleName, OLD_INSTALLER } from './slots';
+import { AREAS, SLOTS, SLOT_IDS, SlotId, controls, fakeNote, parentOf, resolve, sizeAdjustSupported, stackOf, styleName, OLD_INSTALLER } from './slots';
 
 /** Settings search finds the tab by these. */
 const SEARCH_TERMS = ['My languages', 'Font sources', 'Match x-height of mixed fonts', 'Override theme fonts', 'Reset all overrides', 'Downloaded fonts', 'Google Fonts', 'Preview', ...SLOT_IDS.map((id) => SLOTS[id].name)];
@@ -205,17 +205,22 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		if (set) row.nameEl.createSpan('ft-dot');
 		row.nameEl.appendText(SLOTS[id].name);
 
-		// Warn on the slot that sets the font, not on every slot that inherits it.
-		const font = set && r.family ? info(r.family) : undefined;
-		const missing = font ? missingScripts(font.subsets, this.plugin.scripts) : [];
-		const absent = set && r.family ? this.plugin.missing.get(r.family) : undefined;
-		if (absent) row.descEl.createDiv({ cls: 'ft-warn', text: `${absent}. Falls back to Obsidian's font.` });
-		else if (missing.length) {
-			const names = missing.map((s) => s.name).join(', ');
-			row.descEl.createDiv({ cls: 'ft-warn', text: `${names} ${missing.length === 1 ? 'falls' : 'fall'} back to another font` });
-		}
+		// Warn on the slot that sets the font, not on every slot that inherits it. Every font of its stack is checked.
+		const stack = set ? stackOf(slots[id]) : [];
+		stack.forEach((name, i) => {
+			const absent = this.plugin.missing.get(name);
+			const font = info(name);
+			const missing = font ? missingScripts(font.subsets, this.plugin.scripts) : [];
+			const next = stack[i + 1];
+			if (absent) row.descEl.createDiv({ cls: 'ft-warn', text: `${name}: ${absent}. ${next ? `The next font takes over: ${next}.` : "Falls back to Obsidian's font."}` });
+			else if (missing.length) {
+				const names = missing.map((s) => s.name).join(', ');
+				row.descEl.createDiv({ cls: 'ft-warn', text: `${name}: ${names} ${missing.length === 1 ? 'falls' : 'fall'} back to another font` });
+			}
+		});
 
-		const family = r.family ?? 'Obsidian default';
+		// The whole stack in order; the button shows as much of it as fits.
+		const family = r.family ? [r.family, ...r.fallbacks].join(', ') : 'Obsidian default';
 		let meta = styleName(r.weight, r.italic);
 		const fake = fakeNote(r, info);
 		if (fake) meta += ` · ${fake}`;

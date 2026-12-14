@@ -3,7 +3,7 @@ import { tuple } from './fonts';
 import type FontTailorPlugin from './main';
 import { keepsBlock, missingScripts, scriptsOf } from './scripts';
 import { deviceOnly, sourceLabel } from './sources';
-import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, styleName, tupleStyles, usedBy, usedFirst, weightName } from './slots';
+import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, movedFallback, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, weightName, withFallback, withoutFallback } from './slots';
 
 const CATS: [string, string][] = [['all', 'All'], ['mine', 'My fonts'], ['downloaded', 'Downloaded'], ['serif', 'Serif'], ['sans', 'Sans'], ['mono', 'Mono'], ['display', 'Display'], ['hand', 'Handwriting']];
 const CAT_LABEL: Record<string, string> = Object.fromEntries(CATS);
@@ -29,6 +29,7 @@ export class FontPicker extends Modal {
 	private listEl!: HTMLElement;
 	private catsEl!: HTMLElement;
 	private styleEl!: HTMLElement;
+	private stackEl!: HTMLElement;
 	private applyBtn!: ButtonComponent;
 	private sampleEl!: HTMLTextAreaElement;
 	private rowObserver: IntersectionObserver | null = null;
@@ -69,7 +70,7 @@ export class FontPicker extends Modal {
 		head.createEl('h2', { text: `Font for ${name}` });
 		head.createEl('p', {
 			text: cur
-				? `Now ${cur.family} ${styleName(cur.weight, cur.italic)}.` + (p ? ` Clearing it falls back to ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'}.` : ' Clearing it gives the slot back to Obsidian.')
+				? `Now ${cur.family} ${styleName(cur.weight, cur.italic)}${cur.fallbacks?.length ? `, then ${cur.fallbacks.join(', ')}` : ''}.` + (p ? ` Clearing it falls back to ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'}.` : ' Clearing it gives the slot back to Obsidian.')
 				: p ? `Empty now, so it uses ${SLOTS[p].name}: ${pr?.family ?? 'Obsidian default'} ${styleName(r.weight, r.italic)}.` : "Empty now, so Obsidian's own font is used.",
 		});
 
@@ -104,6 +105,9 @@ export class FontPicker extends Modal {
 			this.sample = this.sampleEl.value.trim() ? this.sampleEl.value : '';
 			this.refreshRows();
 		});
+
+		this.stackEl = el.createDiv({ cls: 'ft-stack' });
+		this.renderStack();
 
 		this.listEl = el.createDiv({ cls: 'ft-font-list', attr: { role: 'listbox', 'aria-label': 'Fonts' } });
 		this.listEl.createDiv({ cls: 'ft-list-empty', text: 'Loading the font list…' });
@@ -173,6 +177,7 @@ export class FontPicker extends Modal {
 		this.sel = this.fonts.find((f) => f.family === this.selFamily && (f.source ?? 'google') === source) ?? null;
 		this.renderList();
 		this.renderStyle();
+		this.renderStack();
 		this.scrollToSelected();
 	}
 
@@ -332,6 +337,63 @@ export class FontPicker extends Modal {
 			row.setAttr('aria-selected', String(font === f));
 		});
 		this.renderStyle();
+		this.renderStack();
+	}
+
+	/**
+	 * The slot's fonts in the order they apply: the first one, then the fallbacks, which can be added,
+	 * reordered and removed. Changes are saved right away, each with Undo.
+	 */
+	private renderStack(): void {
+		const el = this.stackEl;
+		el.empty();
+		const name = SLOTS[this.slot].name;
+		const cur = this.plugin.data.slots[this.slot];
+		el.createDiv({ cls: 'ft-stack-title', text: 'Fallback fonts' });
+		if (!cur) {
+			const p = parentOf(this.plugin.data.slots, this.slot);
+			el.createDiv({ cls: 'ft-stack-note', text: `${name} has no font of its own, so it uses ${p ? SLOTS[p].name : "Obsidian's font"}. Set a font for ${name} to add fallbacks.` });
+			return;
+		}
+		el.createDiv({ cls: 'ft-stack-note', text: 'Tried in order when the font before is not installed or has no glyph for a character.' });
+		const stack = stackOf(cur);
+		const list = el.createDiv({ cls: 'ft-stack-list', attr: { role: 'list', 'aria-label': `Fonts for ${name}, in order` } });
+		stack.forEach((family, i) => {
+			const row = list.createDiv({ cls: 'ft-stack-row', attr: { role: 'listitem' } });
+			row.createSpan({ cls: 'ft-stack-order', text: String(i + 1) });
+			row.createSpan({ cls: 'ft-stack-family', text: family });
+			if (i === 0) {
+				row.createSpan({ cls: 'ft-stack-tag', text: 'First choice' });
+				return;
+			}
+			const button = (icon: string, label: string, disabled: boolean, act: () => void) => {
+				const b = row.createEl('button', { cls: 'ft-stack-btn', attr: { 'aria-label': `${label} ${family}`, title: label } });
+				setIcon(b, icon);
+				b.disabled = disabled;
+				b.addEventListener('click', act);
+			};
+			// The slot's own font stays first, so the first fallback cannot move up.
+			button('arrow-up', 'Move up', i === 1, () => this.changeStack((v) => movedFallback(v, family, -1), `${name}: ${family} moved up`));
+			button('arrow-down', 'Move down', i === stack.length - 1, () => this.changeStack((v) => movedFallback(v, family, 1), `${name}: ${family} moved down`));
+			button('x', 'Remove', false, () => this.changeStack((v) => withoutFallback(v, family), `${name}: ${family} removed from the fallbacks`));
+		});
+		const f = this.sel;
+		const already = !!f && stack.includes(f.family);
+		new ButtonComponent(el)
+			.setButtonText(f ? `Add ${f.family} as a fallback` : 'Select a font above to add it as a fallback')
+			.setDisabled(!f || already)
+			.onClick(() => {
+				if (f) this.changeStack((v) => withFallback(v, f.family), `${name}: ${f.family} added as a fallback`, f);
+			});
+	}
+
+	/** Changes the fallback stack of the slot and saves it, with Undo in a notice. */
+	private changeStack(change: (v: SlotValue) => SlotValue, message: string, font?: FontInfo): void {
+		void this.plugin.changeSlots((s) => {
+			const v = s[this.slot];
+			if (v) s[this.slot] = change(v);
+		}, message, font);
+		this.renderStack();
 	}
 
 	private move(e: KeyboardEvent, step: number): void {
@@ -463,7 +525,15 @@ export class FontPicker extends Modal {
 	}
 
 	private value(f: FontInfo): SlotValue {
-		return { family: f.family, weight: this.weight, italic: this.italic, ...(this.size === undefined ? {} : { size: this.size }) };
+		// Picking another first font keeps the fallbacks, minus one that became the first font.
+		const fallbacks = (this.plugin.data.slots[this.slot]?.fallbacks ?? []).filter((x) => x !== f.family);
+		return {
+			family: f.family,
+			weight: this.weight,
+			italic: this.italic,
+			...(fallbacks.length ? { fallbacks } : {}),
+			...(this.size === undefined ? {} : { size: this.size }),
+		};
 	}
 
 	private apply(): void {

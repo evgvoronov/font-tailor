@@ -552,6 +552,65 @@ button.ft-chip.is-active {
 	color: var(--text-muted);
 }
 
+/* Fallback fonts: the slot's fonts in the order they apply. */
+.ft-stack {
+	padding: 10px 20px 12px;
+	display: grid;
+	gap: 6px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+.ft-stack-title {
+	color: var(--text-normal);
+	font-weight: var(--font-semibold);
+}
+.ft-stack-list {
+	display: grid;
+	gap: 2px;
+}
+.ft-stack-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 26px;
+}
+.ft-stack-order {
+	flex: none;
+	width: 1.4em;
+	text-align: end;
+	color: var(--text-faint);
+}
+.ft-stack-family {
+	flex: 1;
+	min-width: 0;
+	color: var(--text-normal);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.ft-stack-tag {
+	flex: none;
+	color: var(--text-faint);
+}
+button.ft-stack-btn {
+	flex: none;
+	height: 22px;
+	width: 22px;
+	padding: 0;
+	box-shadow: none;
+	background: none;
+	color: var(--text-muted);
+}
+button.ft-stack-btn svg {
+	width: 14px;
+	height: 14px;
+}
+.ft-stack > button {
+	justify-self: start;
+	height: 26px;
+}
+
 .ft-font-list {
 	flex: 1;
 	min-height: 0;

@@ -12,6 +12,8 @@ export interface SlotValue {
 	italic: boolean;
 	/** Manual size factor, SIZE_MIN to SIZE_MAX. Unset means Auto. */
 	size?: number;
+	/** Families tried after `family`, in order, when it is not installed or has no glyph for a character. */
+	fallbacks?: string[];
 }
 
 export const SIZE_MIN = 0.8;
@@ -90,6 +92,8 @@ export type FontLookup = (family: string) => FontInfo | undefined;
 export interface Resolved {
 	/** null means Obsidian's own font. */
 	family: string | null;
+	/** Families tried after `family`, in order. Empty when the slot sets one font. */
+	fallbacks: string[];
 	weight: number;
 	italic: boolean;
 	/** Slot that supplied the family, or null. */
@@ -129,14 +133,16 @@ export function nearestWeight(weights: number[], want: number): number {
 export function resolve(values: SlotValues, id: SlotId, info: FontLookup = () => undefined): Resolved {
 	const role = slotRole(id);
 	const v = values[id];
-	if (v) return { family: v.family, weight: v.weight, italic: v.italic, from: id, role, wantWeight: v.weight };
+	if (v) return { family: v.family, fallbacks: v.fallbacks ?? [], weight: v.weight, italic: v.italic, from: id, role, wantWeight: v.weight };
 	const p = parentOf(values, id);
 	const own = ownOf(values, id);
-	const base = p ? resolve(values, p, info) : { family: null, weight: 400, italic: false, from: null };
+	const base = p ? resolve(values, p, info) : { family: null, fallbacks: [] as string[], weight: 400, italic: false, from: null };
 	const want = own.weight ?? base.weight;
 	const font = base.family ? info(base.family) : undefined;
 	return {
 		family: base.family,
+		// A slot that inherits the font inherits its fallbacks too.
+		fallbacks: base.fallbacks,
 		weight: font ? nearestWeight(font.weights, want) : want,
 		italic: own.italic ?? base.italic,
 		from: base.from,
@@ -186,12 +192,11 @@ export interface Downloaded {
 	scripts: string[];
 }
 
-/** Family to the set slots that chose it, in slot order. Slots that only inherit a font are left out. */
+/** Family to the set slots that chose it, in slot order. Slots that only inherit a font are left out. Fallbacks count too. */
 export function usedBy(values: SlotValues): Map<string, SlotId[]> {
 	const used = new Map<string, SlotId[]>();
 	for (const id of SLOT_IDS) {
-		const v = values[id];
-		if (v) used.set(v.family, [...(used.get(v.family) ?? []), id]);
+		for (const family of stackOf(values[id])) used.set(family, [...(used.get(family) ?? []), id]);
 	}
 	return used;
 }
@@ -276,12 +281,61 @@ export function sizeAdjustSupported(css: { supports?: (property: string, value: 
 	}
 }
 
-/** Slots as any version saved them. 1.0 had no size; a size outside the slider's range is dropped. */
+// ---------- Fallback stack: the families a slot tries, in order ----------
+
+/** The families a slot tries, in order: its own font first, then its fallbacks. */
+export function stackOf(v: SlotValue | undefined): string[] {
+	return v ? [v.family, ...(v.fallbacks ?? [])] : [];
+}
+
+/** Keeps a saved stack clean: strings only, no repeats, never the slot's own font again. */
+function cleanFallbacks(v: { family: string; fallbacks?: unknown }): string[] {
+	const seen = new Set<string>([v.family]);
+	const out: string[] = [];
+	for (const f of Array.isArray(v.fallbacks) ? v.fallbacks : []) {
+		if (typeof f !== 'string' || !f.trim() || seen.has(f)) continue;
+		seen.add(f);
+		out.push(f);
+	}
+	return out;
+}
+
+/** `v` with `family` added at the end of the stack, unless the stack already has it. */
+export function withFallback(v: SlotValue, family: string): SlotValue {
+	return { ...v, fallbacks: cleanFallbacks({ family: v.family, fallbacks: [...(v.fallbacks ?? []), family] }) };
+}
+
+/** `v` without `family`; the first font stays the slot's own. */
+export function withoutFallback(v: SlotValue, family: string): SlotValue {
+	return { ...v, fallbacks: (v.fallbacks ?? []).filter((f) => f !== family) };
+}
+
+/**
+ * `v` with a fallback moved `step` places towards the front (negative) or the back (positive).
+ * The slot's own font always stays first, so a fallback cannot move above it. Unchanged when the move is impossible.
+ */
+export function movedFallback(v: SlotValue, family: string, step: number): SlotValue {
+	const list = [...(v.fallbacks ?? [])];
+	const i = list.indexOf(family);
+	const n = i + step;
+	if (i < 0 || n < 0 || n >= list.length) return v;
+	list.splice(i, 1);
+	list.splice(n, 0, family);
+	return { ...v, fallbacks: list };
+}
+
+/**
+ * Slots as any version saved them. 1.0 had no size; a size outside the slider's range is dropped.
+ * A font saved before fallback stacks has no `fallbacks`: it becomes a stack of one font.
+ */
 export function loadSlots(saved: SlotValues | undefined): SlotValues {
 	const out: SlotValues = {};
 	for (const [id, v] of Object.entries(saved ?? {}) as [SlotId, SlotValue][]) {
-		const { size, ...rest } = v;
-		out[id] = typeof size === 'number' && size >= SIZE_MIN && size <= SIZE_MAX ? { ...rest, size } : rest;
+		const { size, fallbacks, ...rest } = v;
+		// Settings saved before fallback stacks stay as they are; a stack that is there is cleaned.
+		const value: SlotValue = fallbacks === undefined ? rest : { ...rest, fallbacks: cleanFallbacks(v) };
+		if (typeof size === 'number' && size >= SIZE_MIN && size <= SIZE_MAX) value.size = size;
+		out[id] = value;
 	}
 	return out;
 }
