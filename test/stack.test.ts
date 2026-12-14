@@ -2,7 +2,7 @@
 // Fallback font stacks: building them, saving and loading them, and the CSS they produce. Run: npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type SlotValue, type SlotValues, loadSlots, movedFallback, resolve, stackOf, usedBy, withFallback, withFirstFont, withoutFallback } from '../src/slots.ts';
+import { type SlotValue, type SlotValues, keptFallbacks, loadSlots, movedFallback, resolve, stackOf, usedBy, withFallback, withFirstFont, withoutFallback } from '../src/slots.ts';
 import { fontStack } from '../src/stack.ts';
 
 const literata: SlotValue = { family: 'Literata', weight: 400, italic: false };
@@ -38,18 +38,31 @@ void test('removing a fallback keeps the first font', () => {
 	assert.deepEqual(withoutFallback(withFallback(literata, 'Lora'), 'Lora'), literata);
 });
 
-void test('changing the first font loses nothing', () => {
+void test('changing the first font replaces it and keeps the fallbacks', () => {
 	const v = withFallback(withFallback(literata, 'Lora'), 'Golos Text');
-	// The font that was first becomes the first fallback.
-	assert.deepEqual(stackOf(withFirstFont(v, 'Playfair Display')), ['Playfair Display', 'Literata', 'Lora', 'Golos Text']);
+	// The font that was first goes; trying out fonts must not grow the stack.
+	assert.deepEqual(stackOf(withFirstFont(v, 'Playfair Display')), ['Playfair Display', 'Lora', 'Golos Text']);
 	// A fallback that moves up to first leaves the fallbacks.
-	assert.deepEqual(stackOf(withFirstFont(v, 'Lora')), ['Lora', 'Literata', 'Golos Text']);
+	assert.deepEqual(stackOf(withFirstFont(v, 'Lora')), ['Lora', 'Golos Text']);
 	// The same first font again keeps the stack as it is.
 	assert.deepEqual(stackOf(withFirstFont(v, 'Literata')), stackOf(v));
 	assert.deepEqual(withFirstFont(literata, 'Literata'), literata);
 	// The slot's weight, italic and size stay.
 	const sized: SlotValue = { ...withFallback(literata, 'Lora'), weight: 700, italic: true, size: 1.15 };
-	assert.deepEqual(withFirstFont(sized, 'Lora'), { family: 'Lora', weight: 700, italic: true, size: 1.15, fallbacks: ['Literata'] });
+	assert.deepEqual(withFirstFont(sized, 'Playfair Display'), { family: 'Playfair Display', weight: 700, italic: true, size: 1.15, fallbacks: ['Lora'] });
+});
+
+void test('an empty slot keeps the fallbacks it inherits when it picks the font it inherits', () => {
+	const values: SlotValues = { text: withFallback(literata, 'Lora') };
+	// A slot with a font of its own keeps its own fallbacks.
+	assert.deepEqual(keptFallbacks({ ...values, 'text.italic': { family: 'Golos Text', weight: 400, italic: true, fallbacks: ['Lobster'] } }, 'text.italic', 'Golos Text'), ['Lobster']);
+	assert.deepEqual(keptFallbacks(values, 'text', 'Playfair Display'), ['Lora']);
+	// An empty slot that picks the font it inherits keeps what it inherits.
+	assert.deepEqual(keptFallbacks(values, 'text.italic', 'Literata'), ['Lora']);
+	assert.deepEqual(keptFallbacks(values, 'h3', 'Literata'), ['Lora']);
+	// An empty slot that picks another font starts a stack of one.
+	assert.deepEqual(keptFallbacks(values, 'text.italic', 'Playfair Display'), []);
+	assert.deepEqual(keptFallbacks({}, 'text', 'Literata'), []);
 });
 
 void test('a fallback moves within the fallbacks and never above the first font', () => {
@@ -96,8 +109,10 @@ void test('loading cleans a saved stack and keeps the size rules', () => {
 	});
 	assert.deepEqual(stackOf(loaded.text), ['Literata', 'Lora', 'Golos Text']);
 	assert.equal(loaded.mono?.size, undefined);
-	assert.deepEqual(loadSlots({ text: { family: 'Literata', weight: 400, italic: false, fallbacks: 'Lora' } as unknown as SlotValue }).text?.fallbacks, []);
-	assert.deepEqual(loadSlots({ text: { family: 'Literata', weight: 400, italic: false, fallbacks: [] } }).text?.fallbacks, []);
+	// A stack that cleans down to nothing loses its fallbacks key, like a slot that never had one.
+	assert.deepEqual(loadSlots({ text: { family: 'Literata', weight: 400, italic: false, fallbacks: 'Lora' } as unknown as SlotValue }).text, { family: 'Literata', weight: 400, italic: false });
+	assert.deepEqual(loadSlots({ text: { family: 'Literata', weight: 400, italic: false, fallbacks: [] } }).text, { family: 'Literata', weight: 400, italic: false });
+	assert.deepEqual(loadSlots({ text: { family: 'Literata', weight: 400, italic: false, fallbacks: ['Literata'] } }).text, { family: 'Literata', weight: 400, italic: false });
 });
 
 void test('the CSS lists the fonts in order, then what Obsidian would use', () => {

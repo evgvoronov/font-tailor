@@ -3,7 +3,8 @@ import { tuple } from './fonts';
 import type FontTailorPlugin from './main';
 import { keepsBlock, missingScripts, scriptsOf } from './scripts';
 import { deviceOnly, sourceLabel } from './sources';
-import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, movedFallback, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, weightName, withFallback, withFirstFont, withoutFallback } from './slots';
+import { FontInfo, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, keptFallbacks, movedFallback, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, weightName, withFallback, withFirstFont, withoutFallback } from './slots';
+import { quoted } from './stack';
 
 const CATS: [string, string][] = [['all', 'All'], ['mine', 'My fonts'], ['downloaded', 'Downloaded'], ['serif', 'Serif'], ['sans', 'Sans'], ['mono', 'Mono'], ['display', 'Display'], ['hand', 'Handwriting']];
 const CAT_LABEL: Record<string, string> = Object.fromEntries(CATS);
@@ -202,6 +203,8 @@ export class FontPicker extends Modal {
 	private selectOwn(): void {
 		const cur = this.plugin.data.slots[this.slot];
 		if (!cur) return;
+		// selFamily is what loadFonts selects once the list is there, so it moves with the selection.
+		this.selFamily = cur.family;
 		this.sel = this.fontOf(cur.family);
 		this.weight = cur.weight;
 		this.italic = cur.italic;
@@ -390,7 +393,7 @@ export class FontPicker extends Modal {
 		sample.empty();
 		for (const line of this.sampleLines()) sample.createDiv({ text: line, attr: { dir: 'auto' } });
 		sample.setCssStyles({
-			fontFamily: `"${f.family}", var(--font-default)`,
+			fontFamily: `${quoted(f.family)}, var(--font-default)`,
 			fontWeight: String(this.rowWeight(f)),
 			fontStyle: this.italic ? 'italic' : 'normal',
 		});
@@ -470,7 +473,7 @@ export class FontPicker extends Modal {
 		const f = this.sel;
 		const already = !!f && stack.includes(f.family);
 		new ButtonComponent(el)
-			.setButtonText(f ? `Add ${f.family} as a fallback` : 'Select a font to add it as a fallback')
+			.setButtonText(f ? (already ? `${f.family} is already in the list` : `Add ${f.family} as a fallback`) : 'Select a font to add it as a fallback')
 			.setDisabled(!f || already)
 			.onClick(() => {
 				if (f) this.changeStack((v) => withFallback(v, f.family), `${name}: ${f.family} added as a fallback`, f);
@@ -554,7 +557,7 @@ export class FontPicker extends Modal {
 		const weights = el.createDiv({ cls: 'ft-weights', attr: { role: 'group', 'aria-label': 'Weight' } });
 		for (const w of f.weights) {
 			const b = weights.createEl('button', { cls: ['ft-weight', w === this.weight ? 'is-active' : ''], text: String(w), attr: { title: weightName(w), 'aria-pressed': String(w === this.weight) } });
-			b.setCssStyles({ fontFamily: `"${f.family}", var(--font-default)`, fontWeight: String(w), fontStyle: this.italic ? 'italic' : 'normal' });
+			b.setCssStyles({ fontFamily: `${quoted(f.family)}, var(--font-default)`, fontWeight: String(w), fontStyle: this.italic ? 'italic' : 'normal' });
 			b.addEventListener('click', () => {
 				this.weight = w;
 				this.renderStyle();
@@ -619,14 +622,16 @@ export class FontPicker extends Modal {
 	}
 
 	private value(f: FontInfo): SlotValue {
-		const cur = this.plugin.data.slots[this.slot];
-		// Changing the first font loses nothing: the font that was first becomes the first fallback.
-		const next: Partial<SlotValue> = cur ? withFirstFont(cur, f.family) : { family: f.family };
+		const { slots } = this.plugin.data;
+		// Use font replaces the first font and keeps the fallbacks; an empty slot that picks the font it
+		// already inherits keeps the fallbacks it inherits.
+		const base: SlotValue = { family: f.family, weight: this.weight, italic: this.italic, fallbacks: keptFallbacks(slots, this.slot, f.family, this.plugin.info) };
+		const { fallbacks } = withFirstFont(base, f.family);
 		return {
 			family: f.family,
 			weight: this.weight,
 			italic: this.italic,
-			...(next.fallbacks?.length ? { fallbacks: next.fallbacks } : {}),
+			...(fallbacks?.length ? { fallbacks } : {}),
 			...(this.size === undefined ? {} : { size: this.size }),
 		};
 	}

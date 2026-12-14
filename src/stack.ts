@@ -8,7 +8,7 @@ const FALLBACK: Record<Resolved['role'], string> = {
 };
 
 /** A family name as a CSS string: backslashes and double quotes are escaped, so a name cannot break out of the quotes. */
-function quoted(family: string): string {
+export function quoted(family: string): string {
 	return `"${family.replace(/[\\"]/g, '\\$&')}"`;
 }
 

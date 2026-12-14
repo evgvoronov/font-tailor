@@ -301,7 +301,7 @@ function cleanFallbacks(v: { family: string; fallbacks?: unknown }): string[] {
 }
 
 /** `v` with its fallbacks set to `list`, cleaned; a stack of one font has no `fallbacks` key. */
-function withFallbacks(v: SlotValue, list: string[]): SlotValue {
+function withFallbacks(v: SlotValue, list: unknown): SlotValue {
 	const { fallbacks, ...rest } = v;
 	const clean = cleanFallbacks({ family: v.family, fallbacks: list });
 	return clean.length ? { ...rest, fallbacks: clean } : rest;
@@ -318,11 +318,22 @@ export function withoutFallback(v: SlotValue, family: string): SlotValue {
 }
 
 /**
- * `v` with `family` as its first font. Nothing is lost: the font that was first becomes the first
- * fallback, and a fallback that moves up leaves the list of fallbacks.
+ * `v` with `family` as its first font. The font that was first is replaced, not kept: trying out fonts
+ * must not grow the stack. The fallbacks stay, minus one that moved up to first.
  */
 export function withFirstFont(v: SlotValue, family: string): SlotValue {
-	return withFallbacks({ ...v, family }, [v.family, ...(v.fallbacks ?? [])]);
+	return withFallbacks({ ...v, family }, v.fallbacks ?? []);
+}
+
+/**
+ * The fallbacks a slot keeps when it starts using `family`: its own, or, when the slot is empty and picks
+ * the font it already inherits, the fallbacks it inherits.
+ */
+export function keptFallbacks(values: SlotValues, id: SlotId, family: string, info: FontLookup = () => undefined): string[] {
+	const cur = values[id];
+	if (cur) return cur.fallbacks ?? [];
+	const r = resolve(values, id, info);
+	return r.family === family ? r.fallbacks : [];
 }
 
 /**
@@ -347,8 +358,9 @@ export function loadSlots(saved: SlotValues | undefined): SlotValues {
 	const out: SlotValues = {};
 	for (const [id, v] of Object.entries(saved ?? {}) as [SlotId, SlotValue][]) {
 		const { size, fallbacks, ...rest } = v;
-		// Settings saved before fallback stacks stay as they are; a stack that is there is cleaned.
-		const value: SlotValue = fallbacks === undefined ? rest : { ...rest, fallbacks: cleanFallbacks(v) };
+		// Settings saved before fallback stacks stay as they are; a stack that is there is cleaned, and an
+		// empty one is dropped.
+		const value: SlotValue = fallbacks === undefined ? rest : withFallbacks(rest, fallbacks);
 		if (typeof size === 'number' && size >= SIZE_MIN && size <= SIZE_MAX) value.size = size;
 		out[id] = value;
 	}

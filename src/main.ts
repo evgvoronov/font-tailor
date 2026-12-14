@@ -1,6 +1,6 @@
 import { Notice, Plugin, getLanguage, normalizePath, requestUrl } from 'obsidian';
 import { BodyFonts, fontCss } from './apply';
-import { fontStack } from './stack';
+import { fontStack, quoted } from './stack';
 import { loadCatalog } from './catalog';
 import { FaceSet, FamilyFiles, PreviewFonts, downloadBlocks, fetchBlocks, tuple } from './fonts';
 import { defaultScripts, keepsBlock } from './scripts';
@@ -394,7 +394,7 @@ export default class FontTailorPlugin extends Plugin {
 		const doc = this.app.workspace.containerEl.doc;
 		let changed = false;
 		for (const [key, r] of want) {
-			if (r.family) await doc.fonts.load(`${r.italic ? 'italic ' : ''}${r.weight} 100px "${r.family}"`, 'x').catch(() => []);
+			if (r.family) await doc.fonts.load(`${r.italic ? 'italic ' : ''}${r.weight} 100px ${quoted(r.family)}`, 'x').catch(() => []);
 			const probe = doc.body.createDiv();
 			probe.setCssStyles({ ...fontCss(r), position: 'absolute', visibility: 'hidden', fontSize: '100px', width: '100ex' });
 			const ratio = exRatio(probe.getBoundingClientRect().width, 100) ?? NaN;
