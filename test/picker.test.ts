@@ -6,19 +6,21 @@ import { test } from 'node:test';
 import { FontPicker } from '../src/picker.ts';
 import { type FontInfo, type SlotId, type SlotValue, type SlotValues } from '../src/slots.ts';
 
-const LORA: FontInfo = { family: 'Lora', category: 'serif', subsets: ['latin'], weights: [400, 700], italics: [400, 700] };
+const font = (family: string): FontInfo => ({ family, category: 'serif', subsets: ['latin'], weights: [400, 700], italics: [400, 700] });
+const LORA = font('Lora');
+const FONTS = [font('Lora'), font('Literata'), font('Caveat')];
 
 /** What the picker uses of the plugin. previewSlot and changeSlots tell every listener, as the real ones do. */
 function makePlugin(slots: SlotValues) {
 	const listeners = new Set<() => void>();
 	let previews = 0;
 	const plugin = {
-		data: { slots, fonts: { Lora: LORA }, files: {} as Record<string, unknown>, imported: [] as string[] },
+		data: { slots, fonts: Object.fromEntries(FONTS.map((f) => [f.family, f])), files: {} as Record<string, unknown>, imported: [] as string[] },
 		scripts: ['latin'],
-		info: (family: string) => (family === 'Lora' ? LORA : undefined),
+		info: (family: string) => FONTS.find((f) => f.family === family),
 		available: () => true,
 		inUse: () => true,
-		getCatalog: async () => [LORA],
+		getCatalog: async () => FONTS,
 		getLocalFonts: async () => [],
 		diskSizes: async () => new Map<string, number>(),
 		estimate: async () => 0,
@@ -63,6 +65,29 @@ void test('moving the size slider previews once and keeps the slider', async () 
 	assert.ok(plugin.previews <= 2, `previewSlot ran ${plugin.previews} times`);
 	assert.ok(picker.contentEl.contains(slider), 'the slider survives the redraw a preview causes');
 	picker.close();
+});
+
+void test('Use font on a font that is already a fallback keeps the old first font', async () => {
+	const { plugin, picker } = await openPicker({ text: { family: 'Literata', weight: 400, italic: false, fallbacks: ['Lora'] } });
+	// Lora is the second font of the stack; choosing it must not throw Literata away.
+	const row = [...picker.contentEl.querySelectorAll('.ft-font-row')].find((r) => r.textContent?.includes('Lora'));
+	assert.ok(row, 'Lora is in the list');
+	(row as HTMLElement).click();
+	const use = [...picker.contentEl.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Use Lora'));
+	assert.ok(use, 'the Use font button names the selection');
+	(use as HTMLElement).click();
+	assert.deepEqual(plugin.data.slots.text, { family: 'Lora', weight: 400, italic: false, fallbacks: ['Literata'] });
+});
+
+void test('Use font on a font outside the stack replaces the first font and keeps the fallbacks', async () => {
+	const { plugin, picker } = await openPicker({ text: { family: 'Literata', weight: 400, italic: false, fallbacks: ['Caveat'] } });
+	const row = [...picker.contentEl.querySelectorAll('.ft-font-row')].find((r) => r.textContent?.includes('Lora'));
+	assert.ok(row, 'Lora is in the list');
+	(row as HTMLElement).click();
+	const use = [...picker.contentEl.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Use Lora'));
+	assert.ok(use);
+	(use as HTMLElement).click();
+	assert.deepEqual(plugin.data.slots.text, { family: 'Lora', weight: 400, italic: false, fallbacks: ['Caveat'] });
 });
 
 void test('a stack action redraws the strip and the head without touching the style row', async () => {

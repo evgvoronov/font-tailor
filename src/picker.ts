@@ -310,17 +310,19 @@ export class FontPicker extends Modal {
 	}
 
 	/**
-	 * The fonts that stay behind the chosen family, in order. The font the slot had first stays too, so
-	 * choosing a fallback never throws the old font away; a full stack drops its last fonts.
+	 * The fonts that stay behind the chosen family, in order, before the five-font limit. A font that is
+	 * not in the stack replaces the slot's font and keeps the saved fallbacks. A font that is already in the
+	 * stack keeps every other font, the old first one included, so promoting a fallback loses nothing.
 	 */
 	private keptFallbacks(f: FontInfo): string[] {
 		const cur = this.plugin.data.slots[this.slot];
-		return (cur ? stackOf(cur) : []).filter((x) => x !== f.family).slice(0, MAX_STACK - 1);
+		if (!cur) return [];
+		return stackOf(cur).includes(f.family) ? stackOf(cur).filter((x) => x !== f.family) : cur.fallbacks ?? [];
 	}
 
 	/** The chosen font plus the FontInfo of every fallback the value keeps. */
 	private stackFonts(f: FontInfo): FontInfo[] {
-		return [f, ...this.fontsOf(this.keptFallbacks(f))];
+		return [f, ...this.fontsOf(this.value(f).fallbacks ?? [])];
 	}
 
 	/** Local fonts first (fewer, and the user put them there), then Google by popularity. */
@@ -642,10 +644,10 @@ export class FontPicker extends Modal {
 		}
 	}
 
-	/** The slot value the selection would save: the chosen font, then every other font of the stack. */
+	/** The slot value the selection would save: the chosen font, then the fonts that stay behind it. */
 	private value(f: FontInfo): SlotValue {
 		const value: SlotValue = { family: f.family, weight: this.weight, italic: this.italic };
-		const kept = this.keptFallbacks(f);
+		const kept = this.keptFallbacks(f).slice(0, MAX_STACK - 1);
 		if (kept.length) value.fallbacks = kept;
 		if (this.size !== undefined) value.size = this.size;
 		return value;
