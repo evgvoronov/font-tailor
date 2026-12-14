@@ -1,9 +1,9 @@
-import { App, ButtonComponent, DropdownComponent, Modal, SliderComponent, ToggleComponent, setIcon, setTooltip } from 'obsidian';
+import { type App, ButtonComponent, DropdownComponent, Modal, SliderComponent, ToggleComponent, setIcon, setTooltip } from 'obsidian';
 import { tuple } from './fonts';
 import type FontTailorPlugin from './main';
 import { keepsBlock, missingScripts, scriptsOf } from './scripts';
 import { deviceOnly, sourceLabel } from './sources';
-import { FontInfo, MAX_STACK, SIZE_MAX, SIZE_MIN, SLOTS, SlotId, SlotValue, downloadState, formatSize, inUseLabel, nearestWeight, parentOf, resolve, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, weightName } from './slots';
+import { type FontInfo, MAX_STACK, SIZE_MAX, SIZE_MIN, SLOTS, type SlotId, type SlotValue, downloadState, formatSize, inUseLabel, nearestWeight, parentOf, resolve, restack, sizeAdjustSupported, slotRole, stackOf, styleName, tupleStyles, usedBy, usedFirst, weightName } from './slots';
 
 const CATS: [string, string][] = [['all', 'All'], ['mine', 'My fonts'], ['downloaded', 'Downloaded'], ['serif', 'Serif'], ['sans', 'Sans'], ['mono', 'Mono'], ['display', 'Display'], ['hand', 'Handwriting']];
 const CAT_LABEL: Record<string, string> = Object.fromEntries(CATS);
@@ -32,8 +32,8 @@ export class FontPicker extends Modal {
 	private headText!: HTMLElement;
 	private stackEl!: HTMLElement;
 	private searchEl!: HTMLInputElement;
-	/** The plugin's change callback from before the picker chained its own onto it. */
-	private restoreChange: (() => void) | null = null;
+	/** Stops the picker redrawing on plugin changes. */
+	private unsubscribe: (() => void) | null = null;
 	/** Per row of the stack strip: move up, move down, remove. */
 	private stackBtns: HTMLButtonElement[][] = [];
 	private fallbackBtn!: ButtonComponent;
@@ -144,23 +144,24 @@ export class FontPicker extends Modal {
 		search.focus();
 		this.searchEl = search;
 		// The slots can change under the picker (a strip action, an Undo in the notice), so redraw what shows them.
-		this.restoreChange = this.plugin.onChange;
-		this.plugin.onChange = () => {
-			this.restoreChange?.();
-			this.refresh();
-		};
+		this.unsubscribe = this.plugin.onChange(() => this.refresh());
 		void this.loadFonts();
 	}
 
 	onClose(): void {
 		if (this.drafting) this.plugin.previewSlot(this.slot, null);
-		this.plugin.onChange = this.restoreChange;
+		this.unsubscribe?.();
+		this.unsubscribe = null;
 		this.rowObserver?.disconnect();
 		this.moreObserver?.disconnect();
 		this.contentEl.empty();
 	}
 
-	/** Redraws everything that reads the slots, after a strip action or an Undo. The font list keeps its scroll. */
+	/**
+	 * Redraws what reads the slots, after a strip action, an Undo or a live preview. The style row is left
+	 * alone: it holds the size slider and calls previewSlot while drafting, so redrawing it here would
+	 * destroy the slider mid-drag and call previewSlot again without end. The font list keeps its scroll.
+	 */
 	private refresh(): void {
 		// A redraw drops the focused strip button, so it is put back on the same row and button.
 		const active = this.stackEl.ownerDocument.activeElement;
@@ -168,7 +169,7 @@ export class FontPicker extends Modal {
 		const which = row < 0 ? -1 : this.stackBtns[row]?.indexOf(active as HTMLButtonElement) ?? -1;
 		this.renderHead();
 		this.renderStack();
-		this.renderStyle();
+		this.renderFallback();
 		this.refreshBadges();
 		const btn = row < 0 ? null : this.stackBtns[row]?.[which];
 		(btn && !btn.disabled ? btn : row < 0 ? null : this.searchEl)?.focus();
@@ -251,31 +252,18 @@ export class FontPicker extends Modal {
 	private restack(act: 'up' | 'down' | 'remove', index: number): void {
 		const cur = this.plugin.data.slots[this.slot];
 		if (!cur) return;
-		const stack = stackOf(cur);
-		const family = stack[index];
-		if (!family) return;
-		const to = act === 'up' ? index - 1 : act === 'down' ? index + 1 : -1;
-		if (act !== 'remove' && (to < 0 || to >= stack.length)) return;
-		const next = [...stack];
-		next.splice(index, 1);
-		if (act !== 'remove') next.splice(to, 0, family);
-		const [first, ...rest] = next;
-		if (!first) return;
+		const family = stackOf(cur)[index];
+		const value = restack(cur, act, index);
+		if (!family || !value) return;
 		const name = SLOTS[this.slot].name;
 		void this.plugin.changeSlots((s) => {
-			const now = s[this.slot];
-			if (!now) return;
-			// A new first font may not have the weight the old one had, so the slot takes the nearest one it has.
-			const font = first === now.family ? undefined : this.plugin.info(first) ?? this.fonts.find((x) => x.family === first);
-			const value: SlotValue = { family: first, weight: font ? nearestWeight(font.weights, now.weight) : now.weight, italic: now.italic };
-			if (rest.length) value.fallbacks = rest;
-			if (now.size !== undefined) value.size = now.size;
-			s[this.slot] = value;
-		}, `${name}: ${family} ${act === 'remove' ? 'removed' : `moved ${act}`}`, this.fontsOf(next));
+			if (s[this.slot]) s[this.slot] = value;
+		}, `${name}: ${family} ${act === 'remove' ? 'removed' : `moved ${act}`}`, this.fontsOf(stackOf(value)));
 		this.refresh();
 		// Same button of the row that moved (of the one that took its place after a removal). When that button
 		// is now disabled (the row reached an end), the other move button of the same row takes the focus.
-		const row = this.stackBtns[act === 'remove' ? Math.min(index, next.length - 1) : to];
+		const left = stackOf(value).length;
+		const row = this.stackBtns[act === 'remove' ? Math.min(index, left - 1) : act === 'up' ? index - 1 : index + 1];
 		const at = act === 'up' ? 0 : act === 'down' ? 1 : 2;
 		const btn = row?.[at]?.disabled ? row?.[at === 0 ? 1 : 0] : row?.[at];
 		// The strip is gone when the removal left one font: the search box takes the focus.
@@ -321,9 +309,13 @@ export class FontPicker extends Modal {
 		return out;
 	}
 
-	/** The saved fallbacks that stay behind the chosen family. */
+	/**
+	 * The fonts that stay behind the chosen family, in order. The font the slot had first stays too, so
+	 * choosing a fallback never throws the old font away; a full stack drops its last fonts.
+	 */
 	private keptFallbacks(f: FontInfo): string[] {
-		return (this.plugin.data.slots[this.slot]?.fallbacks ?? []).filter((x) => x !== f.family);
+		const cur = this.plugin.data.slots[this.slot];
+		return (cur ? stackOf(cur) : []).filter((x) => x !== f.family).slice(0, MAX_STACK - 1);
 	}
 
 	/** The chosen font plus the FontInfo of every fallback the value keeps. */
@@ -650,13 +642,18 @@ export class FontPicker extends Modal {
 		}
 	}
 
-	/** The slot value the selection would save: the chosen font with the saved fallbacks after it. */
+	/** The slot value the selection would save: the chosen font, then every other font of the stack. */
 	private value(f: FontInfo): SlotValue {
 		const value: SlotValue = { family: f.family, weight: this.weight, italic: this.italic };
 		const kept = this.keptFallbacks(f);
 		if (kept.length) value.fallbacks = kept;
 		if (this.size !== undefined) value.size = this.size;
 		return value;
+	}
+
+	/** Fonts that a full stack drops when the chosen font goes in: the ones past the limit. */
+	private dropped(f: FontInfo): string[] {
+		return this.keptFallbacks(f).slice(MAX_STACK - 1);
 	}
 
 	private apply(): void {
@@ -667,7 +664,8 @@ export class FontPicker extends Modal {
 		const drafting = this.drafting;
 		this.drafting = false;
 		this.close();
-		void this.plugin.changeSlots((s) => (s[this.slot] = value), `${SLOTS[this.slot].name}: ${f.family} ${styleName(value.weight, value.italic)}${value.size ? `, ${Math.round(value.size * 100)}%` : ''}`, fonts);
+		const gone = this.dropped(f);
+		void this.plugin.changeSlots((s) => (s[this.slot] = value), `${SLOTS[this.slot].name}: ${f.family} ${styleName(value.weight, value.italic)}${value.size ? `, ${Math.round(value.size * 100)}%` : ''}${gone.length ? `, ${gone.join(', ')} removed` : ''}`, fonts);
 		// changeSlots has stored the value already, so ending the draft shows no flash of the old one.
 		if (drafting) this.plugin.previewSlot(this.slot, null);
 	}

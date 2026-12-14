@@ -20,6 +20,8 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	private sourcesRow: Setting | null = null;
 	private resetAll: Setting | null = null;
 	private downloads: DownloadsSection | null = null;
+	/** Stops the tab redrawing on plugin changes. */
+	private unsubscribe: (() => void) | null = null;
 
 	constructor(app: App, private plugin: FontTailorPlugin) {
 		super(app, plugin);
@@ -55,7 +57,8 @@ export class FontTailorSettingTab extends PluginSettingTab {
 	}
 
 	private teardown(): void {
-		this.plugin.onChange = null;
+		this.unsubscribe?.();
+		this.unsubscribe = null;
 		this.plugin.preview.clear();
 		this.plugin.removeDoc(this.containerEl.doc);
 		this.containerEl.removeClass('ft-tab-host');
@@ -120,7 +123,8 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		this.noteEl.addEventListener('keydown', (e) => {
 			if (e.key === 'Enter' || e.key === ' ') this.onNoteClick(e);
 		});
-		this.plugin.onChange = () => this.render();
+		this.unsubscribe?.();
+		this.unsubscribe = this.plugin.onChange(() => this.render());
 		this.plugin.addDoc(el.doc);
 		this.render();
 	}
@@ -210,16 +214,17 @@ export class FontTailorSettingTab extends PluginSettingTab {
 		const font = r.from === id && r.family ? info(r.family) : undefined;
 		const missing = font ? missingScripts(font.subsets, this.plugin.scripts) : [];
 		if (own) {
-			// The fonts the slot tried before the one in use, each with why it could not be drawn, then what is drawn instead.
+			// Every font up to the one in use that this device cannot draw, each with the reason, then what is drawn.
 			const stack = stackOf(own);
-			const at = r.from === id && r.family ? stack.indexOf(r.family) : -1;
-			const absent = (at < 0 ? stack : stack.slice(0, at)).flatMap((f) => {
+			const at = r.family ? stack.indexOf(r.family) : -1;
+			const absent = (at < 0 ? stack : stack.slice(0, at + 1)).flatMap((f) => {
 				const why = this.plugin.unavailable(f, id);
 				return why ? [`${f}: ${why}.`] : [];
 			});
 			for (const line of absent) row.descEl.createDiv({ cls: 'ft-warn', text: line });
 			if (absent.length) {
-				const instead = r.from === id && r.family ? `Uses ${r.family} instead.` : r.from ? `Falls back to ${SLOTS[r.from].name}.` : "Falls back to Obsidian's font.";
+				// The font in use is itself one this device could not confirm, so nothing is drawn instead of it.
+				const instead = this.plugin.unavailable(r.family ?? '', id) ? 'None of its fonts is on this device. Obsidian falls back if the first one is missing.' : `Uses ${r.family} instead.`;
 				row.descEl.createDiv({ cls: 'ft-warn', text: instead });
 			}
 		}

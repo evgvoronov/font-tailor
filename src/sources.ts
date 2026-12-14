@@ -1,5 +1,5 @@
-import { App, Platform, normalizePath } from 'obsidian';
-import { FontMeta, Reader, SCRIPT_PROBES, readFontFile } from './fontfile';
+import { type App, Platform, normalizePath } from 'obsidian';
+import { type FontMeta, type Reader, SCRIPT_PROBES, readFontFile } from './fontfile';
 import type { FontInfo, LocalFile, Source } from './slots';
 
 export const FONT_FILE = /\.(ttf|otf|ttc|woff2?)$/i;

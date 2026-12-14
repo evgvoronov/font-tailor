@@ -1,6 +1,6 @@
 import { fontCss } from './apply';
-import { Script } from './scripts';
-import { Available, FontLookup, SLOTS, SlotId, SlotValues, resolve, styleName } from './slots';
+import { type Script } from './scripts';
+import { type Available, type FontLookup, SLOTS, type SlotId, type SlotValues, resolve, styleName } from './slots';
 
 /** Splits a sample line on *italic*, **bold**, ***bold italic*** and `code`. */
 export function parseLine(line: string): { text: string; slot: SlotId }[] {

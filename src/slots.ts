@@ -24,6 +24,24 @@ export function stackOf(v: SlotValue): string[] {
 	return v.fallbacks?.length ? [v.family, ...v.fallbacks] : [v.family];
 }
 
+/**
+ * The slot with its stack reordered: the font at `index` moves up or down one place, or is removed. Weight,
+ * italic and size stay as they are, so a move and a move back give the original slot. Null when the move
+ * does nothing or would leave the slot without a font.
+ */
+export function restack(v: SlotValue, act: 'up' | 'down' | 'remove', index: number): SlotValue | null {
+	const stack = stackOf(v);
+	const family = stack[index];
+	const to = act === 'up' ? index - 1 : act === 'down' ? index + 1 : -1;
+	if (!family || (act !== 'remove' && (to < 0 || to >= stack.length))) return null;
+	const next = [...stack];
+	next.splice(index, 1);
+	if (act !== 'remove') next.splice(to, 0, family);
+	const [first, ...fallbacks] = next;
+	if (!first) return null;
+	return { family: first, weight: v.weight, italic: v.italic, ...(fallbacks.length ? { fallbacks } : {}), ...(v.size === undefined ? {} : { size: v.size }) };
+}
+
 export const SIZE_MIN = 0.8;
 export const SIZE_MAX = 1.3;
 
@@ -129,23 +147,18 @@ export interface Resolved {
 	wantWeight: number;
 }
 
-export function parentOf(values: SlotValues, id: SlotId, available: Available = () => true): SlotId | null {
+export function parentOf(values: SlotValues, id: SlotId): SlotId | null {
 	if (id === 'text.boldItalic') {
-		// A slot with no font this device can draw counts as empty, so Bold italic follows the next one down.
-		const usable = (s: SlotId) => {
-			const v = values[s];
-			return !!v && stackOf(v).some((f) => available(f, s));
-		};
-		if (usable('text.bold')) return 'text.bold';
-		if (usable('text.italic')) return 'text.italic';
+		if (values['text.bold']) return 'text.bold';
+		if (values['text.italic']) return 'text.italic';
 		return 'text';
 	}
 	return SLOTS[id].parent ?? null;
 }
 
-function ownOf(values: SlotValues, id: SlotId, available: Available): { weight?: number; italic?: boolean } {
+function ownOf(values: SlotValues, id: SlotId): { weight?: number; italic?: boolean } {
 	if (id === 'text.boldItalic') {
-		const p = parentOf(values, id, available);
+		const p = parentOf(values, id);
 		return p === 'text.bold' ? { italic: true } : p === 'text.italic' ? { weight: 700 } : { weight: 700, italic: true };
 	}
 	return SLOTS[id].own ?? {};
@@ -163,19 +176,20 @@ export function nearestWeight(weights: number[], want: number): number {
 
 /**
  * What a slot draws. A set slot applies the first font of its stack that `available` accepts, and only that
- * family goes into the CSS; a fallback's weight is snapped to its own weights. With no listed font available
- * the slot behaves as an empty one and inherits its parent chain, down to Obsidian's own font.
+ * family goes into the CSS; a fallback's weight is snapped to its own weights. When the device can draw none
+ * of them the slot keeps its first font, so a failed detection never takes a font out of the CSS. An empty
+ * slot inherits its parent chain, down to Obsidian's own font.
  */
 export function resolve(values: SlotValues, id: SlotId, info: FontLookup = () => undefined, available: Available = () => true): Resolved {
 	const role = slotRole(id);
 	const v = values[id];
-	const applied = v ? stackOf(v).find((f) => available(f, id)) : undefined;
-	if (v && applied) {
+	if (v) {
+		const applied = stackOf(v).find((f) => available(f, id)) ?? v.family;
 		const font = applied === v.family ? undefined : info(applied);
 		return { family: applied, weight: font ? nearestWeight(font.weights, v.weight) : v.weight, italic: v.italic, from: id, role, wantWeight: v.weight };
 	}
-	const p = parentOf(values, id, available);
-	const own = ownOf(values, id, available);
+	const p = parentOf(values, id);
+	const own = ownOf(values, id);
 	const base = p ? resolve(values, p, info, available) : { family: null, weight: 400, italic: false, from: null };
 	const want = own.weight ?? base.weight;
 	const font = base.family ? info(base.family) : undefined;

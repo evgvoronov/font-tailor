@@ -27,8 +27,8 @@ interface Data {
 
 export default class FontTailorPlugin extends Plugin {
 	data!: Data;
-	/** Called after any change, so an open settings tab can redraw. */
-	onChange: (() => void) | null = null;
+	/** Everything that redraws after a change: an open settings tab, an open picker. */
+	private listeners = new Set<() => void>();
 	private catalog: Promise<FontInfo[]> | null = null;
 	private byName = new Map<string, FontInfo>();
 	private body = new BodyFonts();
@@ -42,8 +42,8 @@ export default class FontTailorPlugin extends Plugin {
 	private buffers = new Map<string, ArrayBuffer | null>();
 	/** Family to why its font is not on this device. */
 	readonly missing = new Map<string, string>();
-	/** Families whose font file would not load this session. Never registered again, so the catch cannot loop. */
-	private broken = new Set<string>();
+	/** Family to why its font file would not load. Dropped when the sources or the family's files change. */
+	private broken = new Map<string, string>();
 	/** x-height / font-size per font and style, measured in the main window; NaN when it could not be. */
 	private ratios = new Map<string, number>();
 	/** A slot value the picker shows live while its size slider moves; not saved. */
@@ -89,6 +89,16 @@ export default class FontTailorPlugin extends Plugin {
 		this.applyFonts();
 	}
 
+	/** Runs `fn` after every change, until the returned function is called. */
+	onChange(fn: () => void): () => void {
+		this.listeners.add(fn);
+		return () => this.listeners.delete(fn);
+	}
+
+	private changed(): void {
+		for (const fn of [...this.listeners]) fn();
+	}
+
 	info = (family: string): FontInfo | undefined =>
 		this.data.fonts[family] ?? this.draft?.fonts.find((f) => f.family === family) ?? this.byName.get(family);
 
@@ -121,7 +131,7 @@ export default class FontTailorPlugin extends Plugin {
 	previewSlot(slot: SlotId, value: SlotValue | null, fonts: FontInfo[] | FontInfo = []): void {
 		this.draft = value ? { slot, value, fonts: Array.isArray(fonts) ? fonts : [fonts] } : null;
 		this.applyFonts();
-		this.onChange?.();
+		this.changed();
 	}
 
 	get scripts(): string[] {
@@ -135,9 +145,11 @@ export default class FontTailorPlugin extends Plugin {
 	async setSources(sources: SourceSettings): Promise<void> {
 		this.data.sources = sources;
 		this.local = null;
+		// The files behind a family may be new ones, so every family gets another try.
+		this.broken.clear();
 		await this.saveData(this.data);
 		await this.getLocalFonts();
-		this.onChange?.();
+		this.changed();
 	}
 
 	/** Fonts from the vault, device folders and the system, scanned once per session or after a change. */
@@ -201,9 +213,10 @@ export default class FontTailorPlugin extends Plugin {
 			}
 		}
 		await this.saveData(this.data);
+		this.broken.clear();
 		if (!this.sources.vaultFolders.includes(IMPORT_FOLDER)) await this.setSources({ ...this.sources, vaultFolders: [...this.sources.vaultFolders, IMPORT_FOLDER] });
 		else await this.getLocalFonts(true);
-		this.onChange?.();
+		this.changed();
 		return n;
 	}
 
@@ -241,9 +254,10 @@ export default class FontTailorPlugin extends Plugin {
 			await adapter.remove(file);
 		}
 		delete this.data.files[family];
+		this.broken.delete(family);
 		this.estimates.clear();
 		await this.saveData(this.data);
-		this.onChange?.();
+		this.changed();
 		const folder = files.faces[0]?.file.split('/').slice(0, -1).join('/');
 		try {
 			// recursive: the desktop adapter cannot remove even an empty folder without it. Checked empty first.
@@ -255,9 +269,10 @@ export default class FontTailorPlugin extends Plugin {
 			if (folder && !(await adapter.exists(folder))) await adapter.mkdir(folder);
 			for (const [file, buf] of saved) await adapter.writeBinary(file, buf);
 			this.data.files[family] = files;
+			this.broken.delete(family);
 			this.estimates.clear();
 			await this.saveData(this.data);
-			this.onChange?.();
+			this.changed();
 		})());
 	}
 
@@ -341,7 +356,7 @@ export default class FontTailorPlugin extends Plugin {
 	private async commit(): Promise<void> {
 		await this.saveData(this.data);
 		this.applyFonts();
-		this.onChange?.();
+		this.changed();
 		this.sync();
 	}
 
@@ -356,8 +371,9 @@ export default class FontTailorPlugin extends Plugin {
 		for (const family of this.usedFamilies().keys()) {
 			const info = this.info(family);
 			const source = info?.source ?? 'google';
-			if (this.broken.has(family)) {
-				this.missing.set(family, BROKEN_FONT);
+			const broken = this.broken.get(family);
+			if (broken) {
+				this.missing.set(family, broken);
 				continue;
 			}
 			if (source === 'google') {
@@ -381,20 +397,20 @@ export default class FontTailorPlugin extends Plugin {
 			}
 		}
 		this.body.apply([...this.docs].map((d) => d.body), this.slots, this.info, this.adjust(), this.data.forceFonts === true, this.available);
-		if (JSON.stringify([...this.missing]) !== before) this.onChange?.();
+		if (JSON.stringify([...this.missing]) !== before) this.changed();
 		void this.measureRatios();
 	}
 
 	/**
-	 * A font file that would not load: the family is dropped for this session and the fonts are applied again,
-	 * so its slots fall to the next font of their stack. The family is never registered again, so this runs
-	 * once per family per session.
+	 * A font file that would not load: the family is skipped and the fonts are applied again, so its slots
+	 * fall to the next font of their stack. It stays skipped until its files or the sources change, so the
+	 * catch cannot loop and a file that was still being written is tried again on the next change.
 	 */
 	private markBroken(family: string): void {
 		if (this.broken.has(family)) return;
-		this.broken.add(family);
-		this.missing.set(family, BROKEN_FONT);
-		this.onChange?.();
+		const source = this.info(family)?.source ?? 'google';
+		this.broken.set(family, source === 'vault' ? 'Font file is missing from the vault' : source === 'folder' ? 'Font file is missing on this device' : 'Font file could not be loaded');
+		this.changed();
 		this.applyFonts();
 	}
 
@@ -441,7 +457,7 @@ export default class FontTailorPlugin extends Plugin {
 		}
 		if (!changed) return;
 		this.applyFonts();
-		this.onChange?.();
+		this.changed();
 	}
 
 	/** Slots that use the downloaded Google copy of a family. A local font of the same name does not count. */
@@ -481,6 +497,8 @@ export default class FontTailorPlugin extends Plugin {
 				const blocks = (await fetchBlocks(family, tuples)).filter((b) => keepsBlock(b.label, wanted));
 				const faces = await downloadBlocks(this.app.vault.adapter, this.fontsDir, family, blocks);
 				this.data.files[family] = { tuples, scripts: wanted, faces };
+				// New files on disk: a family that failed to load earlier gets another try.
+				this.broken.delete(family);
 				changed = true;
 			} catch (e) {
 				console.error('Font Tailor: download failed', family, e);
@@ -492,12 +510,9 @@ export default class FontTailorPlugin extends Plugin {
 		if (!changed) return;
 		await this.saveData(this.data);
 		this.applyFonts();
-		this.onChange?.();
+		this.changed();
 	}
 }
-
-/** Why a font whose file could not be loaded is not drawn. */
-const BROKEN_FONT = 'Font file is missing from the vault';
 
 /** A notice with an Undo button. */
 function notify(message: string, undo: () => void): void {

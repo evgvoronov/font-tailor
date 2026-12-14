@@ -39,5 +39,7 @@ export default defineConfig(
 		rules: { 'obsidianmd/ui/sentence-case': ['warn', { enforceCamelCaseLower: true, brands: [...DEFAULT_BRANDS, 'Google Fonts'], ignoreRegex: ['x-height'] }] },
 	},
 	// Tests run in Node, not in Obsidian.
-	{ files: ['test/**'], rules: { 'obsidianmd/no-nodejs-modules': 'off' } },
+	{ files: ['test/**'], rules: { 'obsidianmd/no-nodejs-modules': 'off', 'obsidianmd/no-global-this': 'off' } },
+	// The test loader and the Obsidian stub are plain Node modules, outside any tsconfig.
+	{ files: ['test/**/*.mjs'], languageOptions: { parserOptions: { projectService: false } } },
 );

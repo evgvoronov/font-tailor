@@ -2,7 +2,8 @@
 // Font fallback stack per slot: order, weight snapping, inheritance, cleaning, in use, downloads, availability, size. Run: npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Available, type Device, type FontInfo, type Resolved, type SlotValue, type SlotValues, MAX_STACK, availability, loadSlots, neededStyles, parentOf, resolve, sizeAdjust, stackOf, usedBy } from '../src/slots.ts';
+import { type Available, type Device, type FontInfo, type Resolved, type SlotValue, type SlotValues, MAX_STACK, availability, loadSlots, neededStyles, parentOf, resolve, restack, sizeAdjust, stackOf, usedBy } from '../src/slots.ts';
+import { fontStack } from '../src/apply.ts';
 
 const font = (family: string, weights: number[], italics: number[] = weights, source?: FontInfo['source']): FontInfo =>
 	({ family, category: 'serif', subsets: ['latin'], weights, italics, ...(source ? { source } : {}) });
@@ -40,21 +41,32 @@ void test('a fallback snaps the weight to its own weights; the first font stays 
 	assert.deepEqual([golos.family, golos.weight, golos.from], ['Golos Text', 400, 'text']);
 });
 
-void test('with no font available the slot inherits its parent, a root slot ends at Obsidian', () => {
+void test('a set slot keeps its first font when the device can draw none of its stack', () => {
 	const values: SlotValues = {
 		text: stack('Literata', ['Lora']),
 		h1: stack('Caveat', []),
 		interface: stack('Golos Text', []),
-		mono: stack('JetBrains Mono', []),
 	};
 	const none = () => false;
+	// Nothing was detected, so the font the user chose stays in the CSS and the browser decides.
 	const h1 = resolve(values, 'h1', info, none);
-	assert.deepEqual([h1.family, h1.from, h1.role], [null, null, 'text']);
-	assert.equal(resolve(values, 'interface', info, none).family, null);
-	assert.equal(resolve(values, 'mono.inline', info, none).role, 'mono');
-	// Text falls to Lora, so Bold inherits Lora and its own 700 snaps to Lora's nearest weight.
-	const bold = resolve(values, 'text.bold', info, have('Lora'));
-	assert.deepEqual([bold.family, bold.weight, bold.from], ['Lora', 500, 'text']);
+	assert.deepEqual([h1.family, h1.from, h1.role], ['Caveat', 'h1', 'text']);
+	assert.equal(resolve(values, 'interface', info, none).family, 'Golos Text');
+	assert.deepEqual(resolve(values, 'text', info, none), { family: 'Literata', weight: 400, italic: false, from: 'text', role: 'text', wantWeight: 400 });
+	// An empty slot still inherits its parent chain, down to Obsidian's own font.
+	assert.equal(resolve({ mono: stack('JetBrains Mono', []) }, 'mono.inline', info, none).family, 'JetBrains Mono');
+	assert.equal(resolve({}, 'text', info, none).family, null);
+});
+
+void test('a one-font slot is applied whatever the device reports, and goes into the CSS', () => {
+	const values: SlotValues = { text: stack('Literata', []), 'text.bold': stack('Lora', [], 600) };
+	const none = () => false;
+	assert.equal(resolve(values, 'text', info, none).family, 'Literata');
+	// A system font synced to a phone, or a font this device cannot confirm, must still be applied.
+	assert.match(fontStack(resolve(values, 'text', info, none)), /^"Literata", /);
+	assert.match(fontStack(resolve(values, 'text.bold', info, none)), /^"Lora", /);
+	// An empty slot is untouched by this rule.
+	assert.equal(fontStack(resolve({}, 'text', info, none)), fontStack(resolve({}, 'text', info)));
 });
 
 void test('loadSlots keeps 1.2 data unchanged and cleans the stack', () => {
@@ -99,8 +111,8 @@ void test('neededStyles ignores availability and asks each family for a style it
 		'text.italic': stack('Golos Text', [], 600, true),
 		headings: stack('Literata', [], 700, true),
 	};
-	// Nothing is on this device, so nothing is applied; downloads still need every listed font.
-	assert.equal(resolve(values, 'text', info, () => false).family, null);
+	// Nothing is on this device, so the first font stays; downloads still need every listed font.
+	assert.equal(resolve(values, 'text', info, () => false).family, 'Literata');
 	const needed = neededStyles(values, info);
 	assert.deepEqual([...needed.keys()], ['Literata', 'Golos Text', 'Lora']);
 	// Literata is asked for 700 (its nearest to 600) upright and, from Headings, 700 italic.
@@ -162,13 +174,23 @@ void test('an inherited slot asks every font of the stack it inherits, at the st
 	assert.equal(needed.has('JetBrains Mono'), false);
 });
 
-void test('bold italic follows Italic when Bold has no font this device can draw', () => {
+void test('bold italic follows Bold even when Bold has no font this device can draw', () => {
 	const values: SlotValues = { text: stack('Literata', []), 'text.bold': stack('Caveat', []), 'text.italic': stack('Lora', [], 400, true) };
-	// Caveat is not on this device, so Bold behaves as an empty slot and Bold italic follows Italic.
-	assert.equal(parentOf(values, 'text.boldItalic', have('Literata', 'Lora')), 'text.italic');
+	// A set slot always supplies a font, so the chain of parents is the one it always was.
+	assert.equal(parentOf(values, 'text.boldItalic'), 'text.bold');
 	const r = resolve(values, 'text.boldItalic', info, have('Literata', 'Lora'));
-	assert.deepEqual([r.family, r.weight, r.italic, r.from], ['Lora', 500, true, 'text.italic']);
-	// With Caveat here, Bold italic follows Bold as before.
-	assert.equal(parentOf(values, 'text.boldItalic', have('Literata', 'Lora', 'Caveat')), 'text.bold');
-	assert.equal(resolve(values, 'text.boldItalic', info, have('Literata', 'Lora', 'Caveat')).family, 'Caveat');
+	assert.deepEqual([r.family, r.weight, r.italic, r.from], ['Caveat', 400, true, 'text.bold']);
+});
+
+void test('restack moves a font without touching the style, and a move back restores the slot', () => {
+	const v = stack('Literata', ['Lora', 'Golos Text'], 600, true, 1.15);
+	const up = restack(v, 'up', 1);
+	assert.deepEqual(stackOf(up ?? v), ['Lora', 'Literata', 'Golos Text']);
+	// The weight the user chose is kept: resolve() snaps a fallback to its own weights when it draws it.
+	assert.deepEqual(up, { family: 'Lora', weight: 600, italic: true, fallbacks: ['Literata', 'Golos Text'], size: 1.15 });
+	assert.deepEqual(restack(up ?? v, 'down', 0), v);
+	assert.deepEqual(restack(v, 'remove', 2), { family: 'Literata', weight: 600, italic: true, fallbacks: ['Lora'], size: 1.15 });
+	assert.deepEqual(restack(stack('Literata', []), 'remove', 0), null);
+	assert.equal(restack(v, 'up', 0), null);
+	assert.equal(restack(v, 'down', 2), null);
 });

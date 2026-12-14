@@ -1,4 +1,4 @@
-import { DataAdapter, normalizePath, requestUrl } from 'obsidian';
+import { type DataAdapter, normalizePath, requestUrl } from 'obsidian';
 
 // Google picks the file format by user agent. A desktop Chrome UA gets woff2 everywhere, mobile included.
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';

@@ -1,4 +1,4 @@
-import { Available, FontLookup, Resolved, SlotId, SlotValues, resolve } from './slots';
+import { type Available, type FontLookup, type Resolved, type SlotId, type SlotValues, resolve } from './slots';
 
 // What Obsidian itself would use, so glyphs the chosen font lacks fall back to the user's normal font.
 const FALLBACK: Record<Resolved['role'], string> = {
